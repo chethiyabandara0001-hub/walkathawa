@@ -92,7 +92,7 @@ export function HomePage() {
     return filteredPosts.slice(start, start + POSTS_PER_PAGE);
   }, [filteredPosts, safePage]);
 
-  const canonicalPath = useMemo(() => {
+  const baseCanonicalPath = useMemo(() => {
     if (categoryName && categoryRes.canonicalSlug) {
       return `/categories/${categoryRes.canonicalSlug}`;
     }
@@ -111,9 +111,16 @@ export function HomePage() {
     isAllPostsRoute,
   ]);
 
+  const canonicalPath = useMemo(() => {
+    if (safePage > 1) {
+      return `${baseCanonicalPath}?page=${safePage}`;
+    }
+    return baseCanonicalPath;
+  }, [baseCanonicalPath, safePage]);
+
   const buildPageHref = (pageNum: number) => {
-    if (pageNum <= 1) return canonicalPath;
-    return `${canonicalPath}?page=${pageNum}`;
+    if (pageNum <= 1) return baseCanonicalPath;
+    return `${baseCanonicalPath}?page=${pageNum}`;
   };
 
   const breadcrumbs: BreadcrumbItem[] = useMemo(() => {
@@ -152,13 +159,14 @@ export function HomePage() {
     isAllPostsRoute,
   ]);
 
+  const pageSuffix = safePage > 1 ? ` (Page ${safePage})` : '';
   const pageTitle = activeCategory
-    ? `${activeCategory} Wal Katha | Wal Kathawa`
+    ? `${activeCategory} Wal Katha${pageSuffix} | Wal Kathawa`
     : activeCollection
-    ? `${activeCollection} Wal Katha | Wal Kathawa`
+    ? `${activeCollection} Wal Katha${pageSuffix} | Wal Kathawa`
     : isAllPostsRoute
-    ? 'All Sinhala Wal Katha Stories | Wal Kathawa'
-    : 'Sinhala Wal Katha – Aluth Wela Katha Daily | Wal Kathawa';
+    ? `All Sinhala Wal Katha Stories${pageSuffix} | Wal Kathawa`
+    : `Sinhala Wal Katha – Aluth Wela Katha Daily${pageSuffix} | Wal Kathawa`;
 
   const rawDescription = activeCategory
     ? `${activeCategory} සිංහල වල් කතා සහ වැල කතා එකතුව (${filteredPosts.length} stories). Read ${activeCategory} Sinhala Wal Katha on Wal Kathawa.`
@@ -183,8 +191,9 @@ export function HomePage() {
     ((Boolean(categoryName) && !activeCategory) ||
       (Boolean(collectionName) && !activeCollection));
 
-  const isFilteredOrPaginatedQuery =
-    safePage > 1 || Boolean(searchParams.get('s') || searchParams.get('q'));
+  const isSearchFilteredQuery = Boolean(
+    searchParams.get('s') || searchParams.get('q') || searchQuery.trim()
+  );
 
   const collectionJsonLd = useMemo(() => {
     if (isUnknownTaxonomy) return [];
@@ -208,7 +217,7 @@ export function HomePage() {
     description: pageDescription,
     canonical: canonicalPath,
     type: 'website',
-    noindex: isUnknownTaxonomy || isFilteredOrPaginatedQuery,
+    noindex: isUnknownTaxonomy || isSearchFilteredQuery,
     breadcrumbs,
     jsonLdEntities: collectionJsonLd,
   });

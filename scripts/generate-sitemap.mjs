@@ -286,8 +286,9 @@ function isOpaqueOrLegacySlug(slug, id) {
   if (!slug) return true;
   const s = String(slug).trim();
   if (!s) return true;
-  if (/^(story|post)-\d{3,}$/i.test(s)) return true;
+  if (/^(story|post)-\d{3,}(-\d+)?$/i.test(s)) return true;
   if (/^\d+-[a-z0-9]{4,8}$/i.test(s)) return true;
+  if (/-(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{5,8}$/i.test(s)) return true;
   if (/^[a-z0-9]{18,}$/i.test(s) && !s.includes('-')) return true;
   if (/[^\x00-\x7F]/.test(s)) return true;
   if (id && s === id && (/^(story|post)-/i.test(s) || /^\d+-/.test(s))) {
@@ -743,30 +744,102 @@ async function generateSeoDataAndSitemap() {
   await fs.writeFile(path.join(publicDir, 'robots.txt'), robots, 'utf8');
 
   // Generate public/_redirects for 301 legacy post/category/collection slugs
-  const redirectLines = [
-    '# 301 Redirects for legacy post IDs and percent-encoded Sinhala category/collection URLs',
-  ];
+  let rawScrapedStories = [];
+  try {
+    const rawArchiveJson = await fs.readFile(
+      path.join(publicDir, 'assets/aistudio/slpornhub_stories_aa269cb0.json'),
+      'utf8'
+    );
+    const parsedArchive = JSON.parse(rawArchiveJson);
+    if (Array.isArray(parsedArchive.stories)) {
+      rawScrapedStories = parsedArchive.stories;
+    }
+  } catch {
+    // ignore if raw archive not present
+  }
+
+  const reservedRootRoutes = new Set([
+    '',
+    'posts',
+    'categories',
+    'collections',
+    'about',
+    'contact',
+    'privacy-policy',
+    'terms-and-conditions',
+    'search',
+    'admin',
+    'robots.txt',
+    'sitemap.xml',
+    'rss.xml',
+    '404.html',
+  ]);
+
+  const redirectPairs = new Map();
+  const addRedirectPair = (fromPath, toPath) => {
+    const cleanFrom = String(fromPath || '').trim().replace(/\/+$/, '');
+    const cleanTo = String(toPath || '').trim().replace(/\/+$/, '');
+    if (!cleanFrom || !cleanTo || cleanFrom === cleanTo) return;
+    const rootSegment = cleanFrom.replace(/^\/+/, '');
+    if (!cleanFrom.slice(1).includes('/') && reservedRootRoutes.has(rootSegment.toLowerCase())) {
+      return;
+    }
+    redirectPairs.set(cleanFrom, cleanTo);
+  };
+
   for (const p of sortedPosts) {
+    const canonicalPostPath = `/posts/${p.slug}`;
     if (p.id && p.id !== p.slug) {
-      redirectLines.push(`/posts/${p.id} /posts/${p.slug} 301`);
+      addRedirectPair(`/posts/${p.id}`, canonicalPostPath);
     }
     if (p.legacySlug && p.legacySlug !== p.slug && p.legacySlug !== p.id) {
-      redirectLines.push(`/posts/${p.legacySlug} /posts/${p.slug} 301`);
+      addRedirectPair(`/posts/${p.legacySlug}`, canonicalPostPath);
+    }
+    // Root-level canonical slug redirect (/janu-akka -> /posts/janu-akka)
+    addRedirectPair(`/${p.slug}`, canonicalPostPath);
+
+    // Sinhala hyphenated title slug (/posts/<encoded-sinhala-title> and /<encoded-sinhala-title>)
+    const sinhalaTitleSlug = String(p.title || '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, '-')
+      .replace(/^-+|-+$/g, '');
+    if (sinhalaTitleSlug && sinhalaTitleSlug !== p.slug) {
+      const encodedTitleSlug = encodeURIComponent(sinhalaTitleSlug);
+      addRedirectPair(`/posts/${encodedTitleSlug}`, canonicalPostPath);
+      addRedirectPair(`/${encodedTitleSlug}`, canonicalPostPath);
+    }
+
+    // Raw scraped WordPress slug (/posts/<raw-slug> and /<raw-slug>)
+    const rawMatch = rawScrapedStories.find(
+      (s) => `story-${s.id}` === p.id || s.title === p.title
+    );
+    if (rawMatch && rawMatch.slug) {
+      const rawSlugClean = String(rawMatch.slug).trim().replace(/^\/+|\/+$/g, '');
+      if (rawSlugClean && rawSlugClean !== p.slug) {
+        const encodedRaw = encodeURIComponent(rawSlugClean);
+        addRedirectPair(`/posts/${encodedRaw}`, canonicalPostPath);
+        addRedirectPair(`/${encodedRaw}`, canonicalPostPath);
+      }
     }
   }
+
   for (const cat of sortedCategories) {
     const catSlug = getTaxonomySlug(cat);
+    const canonicalCatPath = `/categories/${catSlug}`;
     const encoded = encodeURIComponent(cat);
     if (encoded !== catSlug) {
-      redirectLines.push(`/categories/${encoded} /categories/${catSlug} 301`);
+      addRedirectPair(`/categories/${encoded}`, canonicalCatPath);
+      addRedirectPair(`/category/${encoded}`, canonicalCatPath);
     }
+    addRedirectPair(`/category/${catSlug}`, canonicalCatPath);
   }
   const LEGACY_CATEGORY_VARIANTS = {
     'iskole-mis': 'iskolee-mis',
     'mage-kalla': 'mage-kaaella',
   };
   for (const [oldSlug, newSlug] of Object.entries(LEGACY_CATEGORY_VARIANTS)) {
-    redirectLines.push(`/categories/${oldSlug} /categories/${newSlug} 301`);
+    addRedirectPair(`/categories/${oldSlug}`, `/categories/${newSlug}`);
+    addRedirectPair(`/category/${oldSlug}`, `/categories/${newSlug}`);
   }
   const LEGACY_COLLECTION_VARIANTS = {
     amathithumee: 'aemathithumii',
@@ -775,15 +848,24 @@ async function generateSeoDataAndSitemap() {
     'wife-ge-nuwaraeliye-trip-eka': 'wife-ge-nuwaraeliyee-trip-eka',
   };
   for (const [oldSlug, newSlug] of Object.entries(LEGACY_COLLECTION_VARIANTS)) {
-    redirectLines.push(`/collections/${oldSlug} /collections/${newSlug} 301`);
+    addRedirectPair(`/collections/${oldSlug}`, `/collections/${newSlug}`);
+    addRedirectPair(`/collection/${oldSlug}`, `/collections/${newSlug}`);
   }
   for (const col of sortedCollections) {
     const colSlug = getTaxonomySlug(col);
+    const canonicalColPath = `/collections/${colSlug}`;
     const encoded = encodeURIComponent(col);
     if (encoded !== colSlug) {
-      redirectLines.push(`/collections/${encoded} /collections/${colSlug} 301`);
+      addRedirectPair(`/collections/${encoded}`, canonicalColPath);
+      addRedirectPair(`/collection/${encoded}`, canonicalColPath);
     }
+    addRedirectPair(`/collection/${colSlug}`, canonicalColPath);
   }
+
+  const redirectLines = [
+    '# 301 Redirects for legacy post IDs, WordPress slugs, and percent-encoded Sinhala category/collection URLs',
+    ...Array.from(redirectPairs.entries()).map(([from, to]) => `${from} ${to} 301`),
+  ];
   await fs.writeFile(
     path.join(publicDir, '_redirects'),
     `${redirectLines.join('\n')}\n`,

@@ -137,16 +137,39 @@ export function normalizeCanonicalUrl(
   const cleanOrigin = origin.replace(/\/+$/, '');
 
   let pathname = '/';
+  let pageQuery = '';
+
   if (pathOrUrl) {
+    let rawSearch = '';
     if (/^https?:\/\//i.test(pathOrUrl)) {
       try {
         const parsed = new URL(pathOrUrl);
         pathname = parsed.pathname;
+        rawSearch = parsed.search;
       } catch {
-        pathname = pathOrUrl;
+        pathname = pathOrUrl.split('?')[0].split('#')[0];
       }
     } else {
-      pathname = pathOrUrl.split('?')[0].split('#')[0];
+      const noHash = pathOrUrl.split('#')[0];
+      const qIdx = noHash.indexOf('?');
+      if (qIdx >= 0) {
+        pathname = noHash.slice(0, qIdx);
+        rawSearch = noHash.slice(qIdx);
+      } else {
+        pathname = noHash;
+      }
+    }
+    if (rawSearch) {
+      try {
+        const sp = new URLSearchParams(rawSearch);
+        const pVal = Number.parseInt(sp.get('page') || '', 10);
+        // Only preserve ?page=N when explicitly provided as a non-HTTP relative canonical path
+        if (!/^https?:\/\//i.test(pathOrUrl) && Number.isFinite(pVal) && pVal > 1) {
+          pageQuery = `?page=${pVal}`;
+        }
+      } catch {
+        // ignore query parse error
+      }
     }
   } else if (typeof window !== 'undefined') {
     pathname = window.location.pathname;
@@ -159,7 +182,7 @@ export function normalizeCanonicalUrl(
     pathname = pathname.replace(/\/+$/, '');
   }
 
-  return `${cleanOrigin}${pathname}`;
+  return `${cleanOrigin}${pathname}${pageQuery}`;
 }
 
 /**

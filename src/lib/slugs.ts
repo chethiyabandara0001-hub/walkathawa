@@ -312,8 +312,9 @@ export function isOpaqueOrLegacySlug(slug: string, titleOrId?: string): boolean 
   if (!s) return true;
   if (s.length > 60) return true;
   if (/[^a-z0-9-]/.test(s)) return true;
-  if (/^(story|post)-\d{3,}$/i.test(s)) return true;
+  if (/^(story|post)-\d{3,}(-\d+)?$/i.test(s)) return true;
   if (/^\d+-[a-z0-9]{4,8}$/i.test(s)) return true;
+  if (/-(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{5,8}$/i.test(s)) return true;
   if (/^[a-z0-9]{18,}$/i.test(s) && !s.includes('-')) return true;
   if (titleOrId && s === titleOrId && (/^(story|post)-/i.test(s) || /^\d+-/.test(s))) {
     return true;

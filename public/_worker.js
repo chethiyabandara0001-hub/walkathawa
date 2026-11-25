@@ -95,7 +95,20 @@ ${itemsXml}
 const ROBOTS_TXT = `User-agent: *
 Allow: /
 Disallow: /admin
-Disallow: /?s=
+
+# Explicitly allow all Google search & inspection user-agents
+User-agent: Googlebot
+Allow: /
+Disallow: /admin
+
+User-agent: Googlebot-Image
+Allow: /
+
+User-agent: Googlebot-News
+Allow: /
+
+User-agent: Google-InspectionTool
+Allow: /
 
 # Allow user-triggered AI search & browsing agents
 User-agent: ChatGPT-User
@@ -510,7 +523,13 @@ async function fetchLiveFirestoreSitemap(env, fetchFn) {
         const fields = docItem.fields || {};
         const title = String(parseFirestoreField(fields.title) || '');
         const rawSlug = String(parseFirestoreField(fields.slug) || '').trim();
-        const slug = rawSlug || getTaxonomySlug(title || id);
+        const isOpaque =
+          !rawSlug ||
+          /^(story|post)-\d{3,}$/i.test(rawSlug) ||
+          /^\d+-[a-z0-9]{4,8}$/i.test(rawSlug) ||
+          /-(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{5,8}$/i.test(rawSlug) ||
+          /[^\x00-\x7F]/.test(rawSlug);
+        const slug = !isOpaque ? rawSlug : getTaxonomySlug(title || id);
         const publishedRaw = parseFirestoreField(fields.published);
         return {
           id,
@@ -1397,17 +1416,130 @@ async function handleR2Request(request, env) {
 }
 
 function resolveCanonicalPath(rawPathname) {
-  const cleanPathname =
+  let cleanPathname =
     rawPathname === '/' ? '/' : rawPathname.replace(/\/+$/, '') || '/';
+
+  // 1. Strip /index.html or .html extension on page routes (except /404.html)
+  if (cleanPathname.toLowerCase() === '/index.html' || cleanPathname.toLowerCase() === '/index.htm') {
+    cleanPathname = '/';
+  } else if (
+    cleanPathname.toLowerCase().endsWith('.html') &&
+    cleanPathname.toLowerCase() !== '/404.html'
+  ) {
+    cleanPathname = cleanPathname.slice(0, -5) || '/';
+  }
+
+  // 2. Normalize singular or alternate route prefixes (/post/ -> /posts/, /story/ -> /posts/, /category/ -> /categories/, /collection/ -> /collections/)
+  if (cleanPathname.startsWith('/post/')) {
+    cleanPathname = `/posts/${cleanPathname.slice('/post/'.length)}`;
+  } else if (cleanPathname.startsWith('/story/')) {
+    cleanPathname = `/posts/${cleanPathname.slice('/story/'.length)}`;
+  } else if (cleanPathname.startsWith('/stories/')) {
+    cleanPathname = `/posts/${cleanPathname.slice('/stories/'.length)}`;
+  } else if (cleanPathname === '/stories') {
+    cleanPathname = '/posts';
+  } else if (cleanPathname.startsWith('/category/')) {
+    cleanPathname = `/categories/${cleanPathname.slice('/category/'.length)}`;
+  } else if (cleanPathname.startsWith('/collection/')) {
+    cleanPathname = `/collections/${cleanPathname.slice('/collection/'.length)}`;
+  }
+
   let decodedPathname = cleanPathname;
   try {
     decodedPathname = decodeURIComponent(cleanPathname);
   } catch {
     // keep raw path if malformed encoding
   }
-  const legacyTarget =
-    LEGACY_REDIRECTS[cleanPathname] || LEGACY_REDIRECTS[decodedPathname];
-  return legacyTarget || cleanPathname;
+
+  const directTarget =
+    LEGACY_REDIRECTS[cleanPathname] ||
+    LEGACY_REDIRECTS[decodedPathname] ||
+    LEGACY_REDIRECTS[cleanPathname.toLowerCase()] ||
+    LEGACY_REDIRECTS[decodedPathname.toLowerCase()];
+  if (directTarget) {
+    return directTarget;
+  }
+
+  // 3. Romanize percent-encoded Sinhala slugs under /categories/:slug, /collections/:slug, or /posts/:slug
+  if (decodedPathname.startsWith('/categories/')) {
+    const rawSeg = decodedPathname.slice('/categories/'.length);
+    if (/[^\x00-\x7F]/.test(rawSeg)) {
+      return `/categories/${getTaxonomySlug(rawSeg)}`;
+    }
+  } else if (decodedPathname.startsWith('/collections/')) {
+    const rawSeg = decodedPathname.slice('/collections/'.length);
+    if (/[^\x00-\x7F]/.test(rawSeg)) {
+      return `/collections/${getTaxonomySlug(rawSeg)}`;
+    }
+  } else if (decodedPathname.startsWith('/posts/')) {
+    const rawSeg = decodedPathname.slice('/posts/'.length);
+    if (/[^\x00-\x7F]/.test(rawSeg)) {
+      const roman = getTaxonomySlug(rawSeg);
+      const match = (STATIC_ARCHIVE_INDEX.posts || []).find(
+        (p) => p.slug === roman || roman.startsWith(p.slug) || p.slug.startsWith(roman)
+      );
+      return `/posts/${match ? match.slug : roman}`;
+    }
+  } else if (
+    decodedPathname.length > 1 &&
+    !decodedPathname.slice(1).includes('/') &&
+    /[^\x00-\x7F]/.test(decodedPathname)
+  ) {
+    // Root-level Sinhala story URL (e.g. /%E0%B6%A2%E0%B7%8F%E0%B6%B1%E0%B7%94...)
+    const roman = getTaxonomySlug(decodedPathname.slice(1));
+    const match = (STATIC_ARCHIVE_INDEX.posts || []).find(
+      (p) => p.slug === roman || roman.startsWith(p.slug) || p.slug.startsWith(roman)
+    );
+    if (match) {
+      return `/posts/${match.slug}`;
+    }
+  }
+
+  return cleanPathname;
+}
+
+function buildCanonicalSearchParams(url, cleanPathname) {
+  if (!url.search || url.search === '?') return '';
+  const sp = new URLSearchParams(url.search);
+  let changed = false;
+
+  // Strip common tracking parameters (utm_*, fbclid, gclid, _ga, etc.)
+  for (const key of Array.from(sp.keys())) {
+    if (
+      /^utm_/i.test(key) ||
+      /^(fbclid|gclid|msclkid|_ga|_gl|mc_cid|mc_eid|ref)$/i.test(key)
+    ) {
+      sp.delete(key);
+      changed = true;
+    }
+  }
+
+  // Strip ?page=1 or non-numeric/invalid page params so /?page=1 redirects 301 to /
+  if (sp.has('page')) {
+    const rawPage = (sp.get('page') || '').trim();
+    const parsedPage = Number.parseInt(rawPage, 10);
+    if (!/^\d+$/.test(rawPage) || !Number.isFinite(parsedPage) || parsedPage <= 1) {
+      sp.delete('page');
+      changed = true;
+    }
+  }
+
+  // Strip all query params on story detail or static legal pages
+  if (
+    cleanPathname.startsWith('/posts/') ||
+    cleanPathname === '/about' ||
+    cleanPathname === '/contact' ||
+    cleanPathname === '/privacy-policy' ||
+    cleanPathname === '/terms-and-conditions'
+  ) {
+    if (Array.from(sp.keys()).length > 0) {
+      return '';
+    }
+  }
+
+  if (!changed) return url.search;
+  const qs = sp.toString();
+  return qs ? `?${qs}` : '';
 }
 
 export default {
@@ -1424,10 +1556,18 @@ export default {
       const method = request.method.toUpperCase();
 
       // 1. Permanent 1-to-1 301 Redirects from old domains (walkathawa.site, www.walkathawa.site)
-      //    and www.walkathawa.com -> https://walkathawa.com (single-hop, preserving exact path + query)
+      //    and www.walkathawa.com -> https://walkathawa.com (single-hop, preserving exact canonical path + clean query)
       if (REDIRECT_SOURCE_HOSTS.has(hostname)) {
         const finalPath = resolveCanonicalPath(pathname);
-        const target = `${SITE_ORIGIN}${finalPath}${url.search}`;
+        if (url.searchParams.has('s')) {
+          const sQuery = (url.searchParams.get('s') || '').trim();
+          const searchTarget = sQuery
+            ? `${SITE_ORIGIN}/search?q=${encodeURIComponent(sQuery)}`
+            : `${SITE_ORIGIN}/search`;
+          return Response.redirect(searchTarget, 301);
+        }
+        const cleanSearch = buildCanonicalSearchParams(url, finalPath);
+        const target = `${SITE_ORIGIN}${finalPath}${cleanSearch}`;
         return Response.redirect(target, 301);
       }
 
@@ -1552,14 +1692,28 @@ export default {
         );
       }
 
-      // 4. Single-hop 301 canonicalization for trailing slashes & legacy redirects
+      // 4. Legacy WordPress search query parameter (?s=...) -> 301 redirect to /search?q=...
+      if (url.searchParams.has('s')) {
+        const sVal = (url.searchParams.get('s') || '').trim();
+        const searchDest = sVal
+          ? new URL(`/search?q=${encodeURIComponent(sVal)}`, url.origin).toString()
+          : new URL('/search', url.origin).toString();
+        return Response.redirect(searchDest, 301);
+      }
+
+      // 4a. Single-hop 301 canonicalization for trailing slashes, .html suffixes, & legacy redirects
       const hasTrailingSlash = pathname.length > 1 && pathname.endsWith('/');
       const cleanPathname =
         pathname === '/' ? '/' : pathname.replace(/\/+$/, '') || '/';
       const resolvedPath = resolveCanonicalPath(pathname);
+      const cleanSearch = buildCanonicalSearchParams(url, resolvedPath);
 
-      if (hasTrailingSlash || resolvedPath !== cleanPathname) {
-        const destUrl = new URL(`${resolvedPath}${url.search}`, url.origin).toString();
+      if (
+        hasTrailingSlash ||
+        resolvedPath !== cleanPathname ||
+        cleanSearch !== url.search
+      ) {
+        const destUrl = new URL(`${resolvedPath}${cleanSearch}`, url.origin).toString();
         return Response.redirect(destUrl, 301);
       }
 
@@ -1712,6 +1866,44 @@ export default {
           if (htmlResp && htmlResp.status === 200) {
             const headers = new Headers(htmlResp.headers);
             headers.set('Content-Type', 'text/html; charset=utf-8');
+            if (cleanPathname === '/search') {
+              headers.set('X-Robots-Tag', 'noindex, follow');
+            }
+            const pageNum = Number.parseInt(url.searchParams.get('page') || '', 10);
+            const isPaginatedArchive =
+              Number.isFinite(pageNum) &&
+              pageNum > 1 &&
+              (cleanPathname === '/' ||
+                cleanPathname === '/posts' ||
+                cleanPathname.startsWith('/categories/') ||
+                cleanPathname.startsWith('/collections/'));
+
+            if (isPaginatedArchive && method !== 'HEAD') {
+              const baseCanonical = `${SITE_ORIGIN}${cleanPathname}`;
+              const paginatedCanonical = `${baseCanonical}?page=${pageNum}`;
+              let htmlText = await htmlResp.text();
+              htmlText = htmlText
+                .replace(
+                  /<link rel="canonical" href="[^"]*"\s*\/?>/i,
+                  `<link rel="canonical" href="${paginatedCanonical}" />`
+                )
+                .replace(
+                  /<meta property="og:url" content="[^"]*"\s*\/?>/i,
+                  `<meta property="og:url" content="${paginatedCanonical}" />`
+                )
+                .replace(
+                  /<title>([^<]*)<\/title>/i,
+                  (_, t) =>
+                    t.includes(`(Page ${pageNum})`)
+                      ? `<title>${t}</title>`
+                      : `<title>${t.replace(/\s*\|\s*Wal\s*Kathawa/i, ` (Page ${pageNum}) | Wal Kathawa`)}</title>`
+                );
+              return new Response(htmlText, {
+                status: 200,
+                headers,
+              });
+            }
+
             return new Response(method === 'HEAD' ? null : htmlResp.body, {
               status: 200,
               headers,

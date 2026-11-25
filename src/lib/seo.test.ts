@@ -11,6 +11,8 @@ import {
 } from './seo.ts';
 import {
   getTaxonomySlug,
+  toRomanizedSlug,
+  isOpaqueOrLegacySlug,
   LEGACY_CATEGORY_SLUG_REDIRECTS,
   LEGACY_COLLECTION_SLUG_REDIRECTS,
 } from './slugs.ts';
@@ -24,7 +26,7 @@ import { buildRobotsTxt } from '../../api/robots.js';
 
 const rootDir = path.resolve(import.meta.dirname, '../..');
 
-test('SITE_ORIGIN and normalizeCanonicalUrl enforce https://walkathawa.com without trailing slashes', () => {
+test('SITE_ORIGIN and normalizeCanonicalUrl enforce https://walkathawa.com without trailing slashes and preserve valid ?page=N', () => {
   assert.equal(SITE_ORIGIN, 'https://walkathawa.com');
   assert.equal(normalizeCanonicalUrl('/'), 'https://walkathawa.com/');
   assert.equal(normalizeCanonicalUrl(''), 'https://walkathawa.com/');
@@ -40,6 +42,30 @@ test('SITE_ORIGIN and normalizeCanonicalUrl enforce https://walkathawa.com witho
     normalizeCanonicalUrl('https://www.walkathawa.com/categories/akka-malli/?page=2'),
     'https://walkathawa.com/categories/akka-malli'
   );
+  assert.equal(
+    normalizeCanonicalUrl('/posts?page=2'),
+    'https://walkathawa.com/posts?page=2'
+  );
+  assert.equal(
+    normalizeCanonicalUrl('/?page=3'),
+    'https://walkathawa.com/?page=3'
+  );
+  assert.equal(
+    normalizeCanonicalUrl('/posts?page=1'),
+    'https://walkathawa.com/posts'
+  );
+});
+
+test('isOpaqueOrLegacySlug and toRomanizedSlug normalize legacy hash-suffixed slugs to clean romanized slugs', () => {
+  assert.equal(isOpaqueOrLegacySlug('facebook-2-6m7qr'), true);
+  assert.equal(isOpaqueOrLegacySlug('facebook-1-7v090'), true);
+  assert.equal(isOpaqueOrLegacySlug('1-817e'), true);
+  assert.equal(isOpaqueOrLegacySlug('story-1773784601606-0'), true);
+  assert.equal(isOpaqueOrLegacySlug('facebook-akka-2'), false);
+  assert.equal(isOpaqueOrLegacySlug('janu-akka'), false);
+
+  assert.equal(toRomanizedSlug('Facebook අක්කා 2'), 'facebook-akka-2');
+  assert.equal(toRomanizedSlug('Facebook අක්කා 1'), 'facebook-akka-1');
 });
 
 test('truncateSinhalaDescription and buildStoryMetaDescription stay <= 155 UTF-16 chars for all archived stories', async () => {
@@ -109,12 +135,15 @@ test('Slug parity holds between src/lib/slugs.ts, api/sitemap.js, and prerendere
   );
 });
 
-test('robots.txt references https://walkathawa.com/sitemap.xml and allows public pages', () => {
+test('robots.txt references https://walkathawa.com/sitemap.xml, explicitly allows Googlebot, and does not block /?s=', () => {
   const txt = buildRobotsTxt();
   assert.match(txt, /Sitemap:\s*https:\/\/walkathawa\.com\/sitemap\.xml/);
   assert.doesNotMatch(txt, /walkathawa\.site/);
+  assert.match(txt, /User-agent:\s*Googlebot/i);
+  assert.match(txt, /User-agent:\s*Google-InspectionTool/i);
   assert.match(txt, /Allow:\s*\//);
   assert.match(txt, /Disallow:\s*\/admin/);
+  assert.doesNotMatch(txt, /Disallow:\s*\/\?s=/);
 });
 
 test('Dynamic Firestore sitemap sync includes newly published stories and excludes unpublished/deleted stories', async () => {
@@ -182,6 +211,10 @@ test('Dynamic Firestore sitemap sync includes newly published stories and exclud
   assert.ok(!xml.includes('draft-secret-story'), 'Unpublished draft must not be in sitemap');
   assert.ok(!xml.includes('/admin'), 'Admin route must not be in sitemap');
   assert.ok(!xml.includes('walkathawa.site'), 'No .site URLs allowed in sitemap');
+  assert.ok(!xml.includes('facebook-2-6m7qr'), 'Legacy hash-suffixed slug must not appear in sitemap');
+  assert.ok(!xml.includes('facebook-1-7v090'), 'Legacy hash-suffixed slug must not appear in sitemap');
+  assert.ok(xml.includes('<loc>https://walkathawa.com/posts/facebook-akka-2</loc>'));
+  assert.ok(xml.includes('<loc>https://walkathawa.com/posts/facebook-akka-1</loc>'));
   invalidateSitemapCache();
 });
 
@@ -290,13 +323,41 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
     'https://walkathawa.com/categories/iskolee-mis'
   );
 
-  // 2. Trailing slash removal on canonical host
-  const rSlash = await worker.fetch(
-    new Request('https://walkathawa.com/posts/janu-akka/'),
+  // 2. Trailing slash, .html, legacy ?s=, legacy hash slugs, singular routes, and ?page=1 301 redirects
+  const redirectCases: Array<[string, string]> = [
+    ['https://walkathawa.com/posts/janu-akka/', 'https://walkathawa.com/posts/janu-akka'],
+    ['https://walkathawa.com/index.html', 'https://walkathawa.com/'],
+    ['https://walkathawa.com/posts/janu-akka.html', 'https://walkathawa.com/posts/janu-akka'],
+    ['https://walkathawa.com/?s=janu', 'https://walkathawa.com/search?q=janu'],
+    ['https://walkathawa.com/posts/facebook-2-6m7qr', 'https://walkathawa.com/posts/facebook-akka-2'],
+    ['https://walkathawa.com/posts/facebook-1-7v090', 'https://walkathawa.com/posts/facebook-akka-1'],
+    ['https://walkathawa.com/category/iskolee-mis', 'https://walkathawa.com/categories/iskolee-mis'],
+    ['https://walkathawa.com/collection/aemathithumii', 'https://walkathawa.com/collections/aemathithumii'],
+    ['https://walkathawa.com/janu-akka', 'https://walkathawa.com/posts/janu-akka'],
+    ['https://walkathawa.com/posts?page=1', 'https://walkathawa.com/posts'],
+    ['https://walkathawa.com/?page=1', 'https://walkathawa.com/'],
+    ['https://walkathawa.com/posts/janu-akka?fbclid=123', 'https://walkathawa.com/posts/janu-akka'],
+  ];
+
+  for (const [srcUrl, expectedDest] of redirectCases) {
+    const r = await worker.fetch(new Request(srcUrl), env);
+    assert.equal(r.status, 301, `Expected 301 for ${srcUrl}, got ${r.status}`);
+    assert.equal(r.headers.get('location'), expectedDest, `Mismatch redirect for ${srcUrl}`);
+  }
+
+  // 2b. Paginated archive URL (?page=2) returns 200 OK with self-referencing canonical and unique Page 2 title
+  const rPage2 = await worker.fetch(
+    new Request('https://walkathawa.com/posts?page=2'),
     env
   );
-  assert.equal(rSlash.status, 301);
-  assert.equal(rSlash.headers.get('location'), 'https://walkathawa.com/posts/janu-akka');
+  assert.equal(rPage2.status, 200);
+  const page2Html = await rPage2.text();
+  assert.ok(
+    page2Html.includes('<link rel="canonical" href="https://walkathawa.com/posts?page=2" />'),
+    'Paginated /posts?page=2 must have self-referencing canonical'
+  );
+  assert.ok(page2Html.includes('(Page 2)'), 'Paginated /posts?page=2 must include (Page 2) in title');
+  assert.doesNotMatch(page2Html, /content="noindex/i, 'Paginated /posts?page=2 must be indexable');
 
   // 3. Direct 200 OK on canonical flat-HTML pages (zero redirects, old ads removed, exact 3 banner placements)
   const googlebotHeaders = {

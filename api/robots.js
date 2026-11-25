@@ -2,7 +2,20 @@ export function buildRobotsTxt() {
   return `User-agent: *
 Allow: /
 Disallow: /admin
-Disallow: /?s=
+
+# Explicitly allow all Google search & inspection user-agents
+User-agent: Googlebot
+Allow: /
+Disallow: /admin
+
+User-agent: Googlebot-Image
+Allow: /
+
+User-agent: Googlebot-News
+Allow: /
+
+User-agent: Google-InspectionTool
+Allow: /
 
 # Allow user-triggered AI search & browsing agents
 User-agent: ChatGPT-User

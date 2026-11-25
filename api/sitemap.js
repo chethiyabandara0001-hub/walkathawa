@@ -352,7 +352,13 @@ export async function fetchLiveFirestoreSitemapData(firebaseConfig, fetchFn = fe
         const fields = docItem.fields || {};
         const title = String(parseFirestoreField(fields.title) || '');
         const rawSlug = String(parseFirestoreField(fields.slug) || '').trim();
-        const slug = rawSlug || getTaxonomySlug(title || id);
+        const isOpaque =
+          !rawSlug ||
+          /^story-\d+/i.test(rawSlug) ||
+          /^post-\d+/i.test(rawSlug) ||
+          /^\d+(-[a-z0-9]{4,8})?$/i.test(rawSlug) ||
+          /-(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{5,8}$/i.test(rawSlug);
+        const slug = isOpaque ? getTaxonomySlug(title || id) : getTaxonomySlug(rawSlug);
         const publishedRaw = parseFirestoreField(fields.published);
         return {
           id,

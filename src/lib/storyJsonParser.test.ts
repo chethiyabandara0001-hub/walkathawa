@@ -123,9 +123,82 @@ test('parseStoriesJson seamlessly parses existing slpornhub archive JSON format'
   const result = parseStoriesJson(rawText);
 
   assert.ok(result.stories.length >= 40, `Expected >= 40 stories, got ${result.stories.length}`);
+  assert.ok(result.storiesWithCustomImages > 0, 'Archive should detect custom cover images');
   for (const s of result.stories) {
     assert.equal(s.published, true, 'ISO timestamp in "published" field must mark story as published');
     assert.ok(s.coverImage.startsWith('https://') || s.coverImage.startsWith('/'));
     assert.ok(s.category.length > 0 && s.category.toLowerCase() !== 'all');
   }
 });
+
+test('parseStoriesJson extracts images from diverse JSON keys, nested objects, relative URLs, inline HTML/Markdown, and inherits parent images into branches', () => {
+  const diversePayload = {
+    source: 'https://stories.example.com/',
+    stories: [
+      {
+        title: 'Snake case image_url',
+        image_url: '//cdn.example.com/snake.jpg',
+        story: 'Body for snake_case image_url.',
+      },
+      {
+        title: 'CamelCase featuredImage object',
+        featuredImage: { secure_url: 'https:\\/\\/cdn.example.com\\/featured.webp' },
+        story: 'Body for featuredImage object.',
+      },
+      {
+        title: 'WordPress embedded media',
+        _embedded: {
+          'wp:featuredmedia': [
+            { source_url: 'https://wp.example.com/wp-content/uploads/wp-hero.jpg' },
+          ],
+        },
+        story: 'Body for WordPress embedded media.',
+      },
+      {
+        title: 'Relative path resolved via root source',
+        thumbnail_url: '/wp-content/uploads/2026/rel-thumb.jpg',
+        story: 'Body for relative path.',
+      },
+      {
+        title: 'Inline HTML image fallback',
+        content: '<p>Intro</p><img data-src="https://img.example.com/inline-html.png" alt="pic" />',
+      },
+      {
+        title: 'Inline Markdown image fallback',
+        content: 'First paragraph\n\n![cover](www.example.com/md-cover.jpg)',
+      },
+      {
+        title: 'Parent with image_url and child branches',
+        image_url: 'https://cdn.example.com/parent-branch.jpg',
+        parts: [
+          {
+            title: 'Child Part 1',
+            story: 'Inherits parent image_url.',
+          },
+          {
+            title: 'Child Part 2',
+            cover: { url: 'https://cdn.example.com/child-override.jpg' },
+            story: 'Overrides with nested cover.url.',
+          },
+        ],
+      },
+    ],
+  };
+
+  const res = parseStoriesJson(diversePayload);
+  assert.equal(res.stories.length, 8);
+  assert.equal(res.storiesWithCustomImages, 8);
+
+  assert.equal(res.stories[0].coverImage, 'https://cdn.example.com/snake.jpg');
+  assert.equal(res.stories[1].coverImage, 'https://cdn.example.com/featured.webp');
+  assert.equal(res.stories[2].coverImage, 'https://wp.example.com/wp-content/uploads/wp-hero.jpg');
+  assert.equal(res.stories[3].coverImage, 'https://stories.example.com/wp-content/uploads/2026/rel-thumb.jpg');
+  assert.equal(res.stories[4].coverImage, 'https://img.example.com/inline-html.png');
+  assert.equal(res.stories[5].coverImage, 'https://www.example.com/md-cover.jpg');
+  assert.equal(res.stories[6].coverImage, 'https://cdn.example.com/parent-branch.jpg');
+  assert.equal(res.stories[7].coverImage, 'https://cdn.example.com/child-override.jpg');
+  for (const s of res.stories) {
+    assert.equal(s.hasCustomImage, true);
+  }
+});
+

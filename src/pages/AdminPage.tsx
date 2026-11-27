@@ -987,7 +987,7 @@ export function AdminPage() {
                   <span className="text-xs text-slate-500 dark:text-slate-400">
                     {r2Status?.configured
                       ? `Cloudflare R2 Active (${r2Status.bucket})`
-                      : 'Storage: Local / Direct URL'}
+                      : 'Firestore Direct WebP Compression Active'}
                   </span>
                 </div>
 
@@ -1018,7 +1018,7 @@ export function AdminPage() {
                           handleAddImageUrl();
                         }
                       }}
-                      placeholder="Or paste image URL to store in Firebase..."
+                      placeholder="Or paste image URL (https://...)..."
                       className="flex-1 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0a1124] border border-slate-200 dark:border-[#1e2f52] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
                     />
                     <button

@@ -39,6 +39,7 @@ import prerenderedSnapshot from '../data/prerenderedData.json';
 import {
   deleteImageFromR2,
   ensureHttpsUrl,
+  fitInlineImagesToFirestoreBudget,
   generateSafeId,
   transferImageToR2,
 } from '../utils/imageUtils';
@@ -994,6 +995,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const id = sanitizeFirestoreDocId(slug) || generateSafeId('post');
     const postPath = `posts/${id}`;
 
+    const safeImages = await fitInlineImagesToFirestoreBudget(
+      input.images,
+      input.content.length
+    );
+
     const fields = buildSanitizedPostFields({
       title: input.title,
       slug,
@@ -1001,7 +1007,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       content: input.content,
       category: input.category,
       collection: input.collection,
-      images: input.images,
+      images: safeImages,
       authorEmail: user?.email || ADMIN_EMAIL,
       published: input.published !== false,
     });
@@ -1043,6 +1049,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const postRef = doc(db, 'posts', cleanId);
     const existsInFirestore = firestorePosts.some((p) => p.id === cleanId);
 
+    const safeImages = await fitInlineImagesToFirestoreBudget(
+      input.images,
+      input.content.length
+    );
+
     const fields = buildSanitizedPostFields({
       title: input.title,
       slug: input.slug || cleanId,
@@ -1050,7 +1061,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       content: input.content,
       category: input.category,
       collection: input.collection,
-      images: input.images,
+      images: safeImages,
       authorEmail: user?.email || ADMIN_EMAIL,
       published: input.published !== false,
     });
@@ -1342,6 +1353,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         finalImages = mirrored;
       }
+
+      finalImages = await fitInlineImagesToFirestoreBudget(
+        finalImages,
+        item.content.length
+      );
 
       const finalPublished =
         options.publishOverride === 'publish'

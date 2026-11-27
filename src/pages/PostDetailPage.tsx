@@ -41,6 +41,7 @@ import {
   buildBlogPostingJsonLd,
 } from '../lib/seo';
 import { getTaxonomySlug } from '../lib/slugs';
+import { DEFAULT_FALLBACK_COVER_IMAGE } from '../lib/storyJsonParser';
 
 export function PostDetailPage() {
   const { postId } = useParams<{ postId: string }>();
@@ -66,6 +67,7 @@ export function PostDetailPage() {
   const post = postIndex >= 0 ? sourceList[postIndex] : undefined;
 
   const [activeImageIndex, setActiveImageIndex] = useState(0);
+  const [failedHeroUrl, setFailedHeroUrl] = useState<string | null>(null);
   const [comments, setComments] = useState<StoryComment[]>([]);
   const [authorName, setAuthorName] = useState('');
   const [commentText, setCommentText] = useState('');
@@ -78,8 +80,9 @@ export function PostDetailPage() {
 
   useEffect(() => {
     setActiveImageIndex(0);
+    setFailedHeroUrl(null);
     setCopiedType(null);
-  }, [decodedId]);
+  }, [decodedId, post?.coverImage]);
 
   useEffect(() => {
     if (!post) {
@@ -479,13 +482,22 @@ export function PostDetailPage() {
       <div className="mb-8">
         <div className="w-full aspect-[16/10] bg-[#0a1124] rounded-2xl overflow-hidden border border-slate-200 dark:border-[#1e2f52]">
           <img
-            src={currentImage}
+            src={
+              failedHeroUrl === currentImage
+                ? DEFAULT_FALLBACK_COVER_IMAGE
+                : currentImage
+            }
             alt={post.title}
             width={1200}
             height={750}
             fetchPriority="high"
             decoding="async"
             referrerPolicy="no-referrer"
+            onError={() => {
+              if (failedHeroUrl !== currentImage) {
+                setFailedHeroUrl(currentImage);
+              }
+            }}
             className="w-full h-full object-cover"
           />
         </div>
@@ -496,7 +508,10 @@ export function PostDetailPage() {
               <button
                 key={idx}
                 type="button"
-                onClick={() => setActiveImageIndex(idx)}
+                onClick={() => {
+                  setFailedHeroUrl(null);
+                  setActiveImageIndex(idx);
+                }}
                 className={`relative w-20 h-14 rounded-lg overflow-hidden border-2 shrink-0 transition-all cursor-pointer ${
                   idx === activeImageIndex
                     ? 'border-blue-500 opacity-100'
@@ -511,6 +526,13 @@ export function PostDetailPage() {
                   loading="lazy"
                   decoding="async"
                   referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const target = e.currentTarget;
+                    if (!target.dataset.fallbackApplied) {
+                      target.dataset.fallbackApplied = '1';
+                      target.src = DEFAULT_FALLBACK_COVER_IMAGE;
+                    }
+                  }}
                   className="w-full h-full object-cover"
                 />
               </button>
@@ -644,6 +666,13 @@ export function PostDetailPage() {
                     loading="lazy"
                     decoding="async"
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const target = e.currentTarget;
+                      if (!target.dataset.fallbackApplied) {
+                        target.dataset.fallbackApplied = '1';
+                        target.src = DEFAULT_FALLBACK_COVER_IMAGE;
+                      }
+                    }}
                     className="w-full h-auto object-contain"
                   />
                   <figcaption className="px-4 py-2 text-xs text-slate-400 border-t border-[#1e2f52]">

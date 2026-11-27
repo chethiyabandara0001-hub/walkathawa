@@ -1,16 +1,15 @@
-import {
-  deleteObject,
-  getDownloadURL,
-  ref,
-  uploadBytes,
-} from 'firebase/storage';
-import { firebaseConfig, storage } from '../firebase';
-
 /**
  * Ensures any HTTP image or asset link is upgraded to HTTPS for mobile-first security.
  */
 export function ensureHttpsUrl(url: string): string {
-  const trimmed = String(url || '').trim();
+  let trimmed = String(url || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('\\/')) {
+    trimmed = trimmed.replace(/\\\//g, '/');
+  }
+  if (trimmed.startsWith('//')) {
+    return `https:${trimmed}`;
+  }
   if (trimmed.startsWith('http://') && !trimmed.startsWith('http://localhost')) {
     return `https://${trimmed.slice(7)}`;
   }
@@ -25,66 +24,93 @@ function sanitizeStorageFileName(rawName: string): string {
   return clean || 'story-image.webp';
 }
 
-function dataUrlToBlob(dataUrl: string): { blob: Blob; contentType: string } {
-  const parts = dataUrl.split(',');
-  const header = parts[0] || '';
-  const base64 = parts[1] || '';
-  const mimeMatch = header.match(/data:([^;]+);base64/i);
-  const contentType = mimeMatch ? mimeMatch[1] : 'image/webp';
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+function isJsonResponse(resp: Response): boolean {
+  const ct = resp.headers.get('content-type') || '';
+  return ct.toLowerCase().includes('application/json');
+}
+
+function encodeCanvasUnderLimit(
+  img: HTMLImageElement,
+  initialWidth: number,
+  initialHeight: number,
+  initialQuality: number,
+  maxChars: number
+): { dataUrl: string; contentType: string } {
+  let width = Math.max(1, Math.round(initialWidth));
+  let height = Math.max(1, Math.round(initialHeight));
+  const canvas = document.createElement('canvas');
+
+  const encode = (w: number, h: number, q: number): { dataUrl: string; contentType: string } => {
+    canvas.width = Math.max(1, Math.round(w));
+    canvas.height = Math.max(1, Math.round(h));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas context unavailable.');
+    }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    // Prefer WebP; fall back to JPEG on browsers without WebP canvas encoding (e.g. older Safari)
+    let dataUrl = canvas.toDataURL('image/webp', q);
+    if (dataUrl.startsWith('data:image/webp')) {
+      return { dataUrl, contentType: 'image/webp' };
+    }
+    dataUrl = canvas.toDataURL('image/jpeg', q);
+    return { dataUrl, contentType: 'image/jpeg' };
+  };
+
+  const qualities = [initialQuality, 0.7, 0.58, 0.45, 0.34];
+  let best = encode(width, height, qualities[0]);
+  if (best.dataUrl.length <= maxChars) return best;
+
+  for (let pass = 0; pass < 4; pass++) {
+    for (const q of qualities) {
+      best = encode(width, height, q);
+      if (best.dataUrl.length <= maxChars) {
+        return best;
+      }
+    }
+    width = Math.max(240, Math.round(width * 0.72));
+    height = Math.max(180, Math.round(height * 0.72));
   }
-  return { blob: new Blob([bytes], { type: contentType }), contentType };
+
+  return best;
 }
 
 /**
- * Optimizes an image file on the client (compressed WebP up to 1280x960) for
- * Cloudflare R2 or Firebase Storage.
+ * Optimizes an image file on the client (compressed WebP/JPEG) for
+ * Cloudflare R2 or direct Firestore storage without ever exceeding limits.
  */
 export async function optimizeImageForR2(
   file: File,
-  maxWidth = 1280,
-  maxHeight = 960,
-  quality = 0.8
+  maxWidth = 1200,
+  maxHeight = 900,
+  quality = 0.8,
+  maxChars = 155000
 ): Promise<{ dataUrl: string; contentType: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read image file.'));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onerror = () =>
+        reject(
+          new Error(
+            `Could not decode "${file.name || 'image'}". Please select a valid JPG, PNG, WebP, or GIF image.`
+          )
+        );
       img.onload = () => {
-        let { width, height } = img;
-        if (width > maxWidth || height > maxHeight) {
-          const ratio = Math.min(maxWidth / width, maxHeight / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
+        try {
+          let { width, height } = img;
+          if (width > maxWidth || height > maxHeight) {
+            const ratio = Math.min(maxWidth / width, maxHeight / height);
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
+          }
+          resolve(encodeCanvasUnderLimit(img, width, height, quality, maxChars));
+        } catch (err) {
+          reject(err);
         }
-
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas context unavailable.'));
-          return;
-        }
-
-        ctx.drawImage(img, 0, 0, width, height);
-
-        let contentType = 'image/webp';
-        let dataUrl = canvas.toDataURL(contentType, quality);
-        if (dataUrl.startsWith('data:image/webp') && dataUrl.length > 350000) {
-          dataUrl = canvas.toDataURL(contentType, 0.68);
-        }
-        if (!dataUrl.startsWith('data:image/webp') || dataUrl.length > 650000) {
-          contentType = 'image/jpeg';
-          dataUrl = canvas.toDataURL(contentType, 0.72);
-        }
-
-        resolve({ dataUrl, contentType });
       };
       img.src = reader.result as string;
     };
@@ -92,14 +118,99 @@ export async function optimizeImageForR2(
   });
 }
 
+/**
+ * Re-compresses an inline base64 image data URL to fit within a specific character budget.
+ */
+async function recompressDataUrlToBudget(
+  dataUrl: string,
+  maxChars: number
+): Promise<string> {
+  if (!dataUrl.startsWith('data:image/') || dataUrl.length <= maxChars) {
+    return dataUrl;
+  }
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return dataUrl;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve(dataUrl);
+    img.onload = () => {
+      try {
+        const srcW = img.width || 960;
+        const srcH = img.height || 720;
+        const ratio = Math.min(1, 960 / srcW, 720 / srcH);
+        const targetW = Math.max(1, Math.round(srcW * ratio));
+        const targetH = Math.max(1, Math.round(srcH * ratio));
+        const result = encodeCanvasUnderLimit(
+          img,
+          targetW,
+          targetH,
+          0.74,
+          maxChars
+        );
+        resolve(result.dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.src = dataUrl;
+  });
+}
+
+/**
+ * Ensures the combined size of inline data-URL images (plus duplicated coverImage)
+ * stays safely below Firestore's 1 MiB document limit before saving.
+ */
+export async function fitInlineImagesToFirestoreBudget(
+  images: string[],
+  contentLength = 0
+): Promise<string[]> {
+  if (!Array.isArray(images) || images.length === 0) return [];
+  const inlineIndices: number[] = [];
+  for (let i = 0; i < images.length; i++) {
+    if (String(images[i] || '').startsWith('data:image/')) {
+      inlineIndices.push(i);
+    }
+  }
+  if (inlineIndices.length === 0) return images;
+
+  // Reserve space for story content + metadata + safety margin under 1,048,576 bytes.
+  // Note: images[0] is also stored in coverImage, so it counts twice toward total doc bytes.
+  const totalBudget = Math.max(180000, 820000 - Math.min(contentLength * 3, 450000));
+  const maxSingleInlineChars = 320000;
+  const currentTotal =
+    (images[0]?.startsWith('data:image/') ? images[0].length : 0) +
+    inlineIndices.reduce((sum, idx) => sum + images[idx].length, 0);
+  const hasOversizedSingle = inlineIndices.some(
+    (idx) => images[idx].length > maxSingleInlineChars
+  );
+
+  if (currentTotal <= totalBudget && !hasOversizedSingle) {
+    return images;
+  }
+
+  const extraCoverSlot = images[0]?.startsWith('data:image/') ? 1 : 0;
+  const perImageBudget = Math.min(
+    maxSingleInlineChars,
+    Math.max(
+      28000,
+      Math.floor(totalBudget / (inlineIndices.length + extraCoverSlot))
+    )
+  );
+
+  const next = [...images];
+  for (const idx of inlineIndices) {
+    next[idx] = await recompressDataUrlToBudget(next[idx], perImageBudget);
+  }
+  return next;
+}
+
 export function isFirebaseStoredUrl(url: string): boolean {
   const trimmed = String(url || '').trim();
   return (
     trimmed.includes('.r2.dev/') ||
     trimmed.includes('/api/r2?key=') ||
-    trimmed.includes('cdn.walkathawa.com/') ||
-    trimmed.includes(`firebasestorage.googleapis.com/v0/b/${firebaseConfig.storageBucket}`) ||
-    trimmed.includes(`storage.googleapis.com/${firebaseConfig.storageBucket}`)
+    trimmed.includes('cdn.walkathawa.com/')
   );
 }
 
@@ -108,56 +219,59 @@ export function isR2StoredUrl(url: string): boolean {
 }
 
 /**
- * Uploads an image file to Cloudflare R2 (`/api/r2`) when active, falling back
- * to Firebase Storage for the newly provisioned project, then a compressed WebP data URL.
+ * Uploads an image file to Cloudflare R2 (`/api/r2`) when configured on Cloudflare Pages,
+ * otherwise immediately returns a crisp, Firestore-safe compressed WebP/JPEG data URL.
  */
 export async function uploadImageFileToR2(file: File): Promise<string> {
-  const { dataUrl, contentType } = await optimizeImageForR2(file);
+  // First optimize at full R2 quality for /api/r2, then tighten if storing inline in Firestore
+  const { dataUrl: r2Candidate, contentType } = await optimizeImageForR2(
+    file,
+    1280,
+    960,
+    0.82,
+    450000
+  );
   const ext = contentType === 'image/webp' ? 'webp' : 'jpg';
   const baseName = sanitizeStorageFileName(
     (file.name || 'story').replace(/\.[^.]+$/, '')
   );
   const safeFileName = `${baseName}.${ext}`;
 
-  // 1. Try Cloudflare R2 (/api/r2) first
+  // 1. Try Cloudflare R2 (/api/r2) with a fast 6s timeout
   try {
-    const r2Resp = await fetch('/api/r2', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        base64Data: dataUrl,
-        fileName: safeFileName,
-        contentType,
-      }),
-    });
-    if (r2Resp.ok) {
-      const data = await r2Resp.json();
-      if (data?.url) {
-        return ensureHttpsUrl(String(data.url));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const r2Resp = await fetch('/api/r2', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          base64Data: r2Candidate,
+          fileName: safeFileName,
+          contentType,
+        }),
+        signal: controller.signal,
+      });
+      if (r2Resp.ok && isJsonResponse(r2Resp)) {
+        const data = await r2Resp.json();
+        if (data?.url) {
+          return ensureHttpsUrl(String(data.url));
+        }
       }
+    } finally {
+      clearTimeout(timer);
     }
   } catch {
-    // R2 endpoint unavailable; fall through to Firebase Storage
+    // R2 endpoint unavailable locally or timed out; fall through immediately to compressed inline WebP
   }
 
-  // 2. Try Firebase Storage
-  try {
-    const { blob } = dataUrlToBlob(dataUrl);
-    const storagePath = `stories/${Date.now()}-${safeFileName}`;
-    const storageRef = ref(storage, storagePath);
-    await uploadBytes(storageRef, blob, { contentType });
-    const downloadUrl = await getDownloadURL(storageRef);
-    return ensureHttpsUrl(downloadUrl);
-  } catch {
-    // Fallback to optimized WebP data URL if Storage bucket rules are not enabled
-  }
-
-  return dataUrl;
+  // 2. Return Firestore-safe compressed WebP/JPEG data URL (<= 155 KB) immediately
+  return recompressDataUrlToBudget(r2Candidate, 155000);
 }
 
 /**
  * Transfers an external image URL or base64 data URL into Cloudflare R2 (`/api/r2`)
- * or Firebase Storage when active, or returns the clean HTTPS / data URL.
+ * when active, or returns the clean HTTPS / Firestore-safe compressed data URL immediately.
  */
 export async function transferImageToR2(
   sourceOrDataUrl: string,
@@ -173,37 +287,36 @@ export async function transferImageToR2(
 
   const safeName = sanitizeStorageFileName(fileName);
 
-  // 1. Try Cloudflare R2 (/api/r2) transfer first
+  // 1. Try Cloudflare R2 (/api/r2) transfer with a fast 6s timeout
   try {
-    const payload = clean.startsWith('data:')
-      ? { base64Data: clean, fileName: safeName }
-      : { sourceUrl: ensureHttpsUrl(clean), fileName: safeName };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const payload = clean.startsWith('data:')
+        ? { base64Data: clean, fileName: safeName }
+        : { sourceUrl: ensureHttpsUrl(clean), fileName: safeName };
 
-    const r2Resp = await fetch('/api/r2', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (r2Resp.ok) {
-      const data = await r2Resp.json();
-      if (data?.url) {
-        return ensureHttpsUrl(String(data.url));
+      const r2Resp = await fetch('/api/r2', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (r2Resp.ok && isJsonResponse(r2Resp)) {
+        const data = await r2Resp.json();
+        if (data?.url) {
+          return ensureHttpsUrl(String(data.url));
+        }
       }
+    } finally {
+      clearTimeout(timer);
     }
   } catch {
-    // Fall through
+    // Fall through immediately
   }
 
-  // 2. If base64 data URL, attempt Firebase Storage upload
-  if (clean.startsWith('data:')) {
-    try {
-      const { blob, contentType } = dataUrlToBlob(clean);
-      const storageRef = ref(storage, `stories/${Date.now()}-${safeName}`);
-      await uploadBytes(storageRef, blob, { contentType });
-      return ensureHttpsUrl(await getDownloadURL(storageRef));
-    } catch {
-      return clean;
-    }
+  if (clean.startsWith('data:image/')) {
+    return recompressDataUrlToBudget(clean, 155000);
   }
 
   if (/^https?:\/\//i.test(clean)) {
@@ -230,20 +343,6 @@ export async function deleteImageFromR2(imageUrl: string): Promise<void> {
     } catch (err) {
       console.warn('Non-fatal warning deleting R2 object:', err);
     }
-    return;
-  }
-
-  if (
-    imageUrl.includes(
-      `firebasestorage.googleapis.com/v0/b/${firebaseConfig.storageBucket}`
-    )
-  ) {
-    try {
-      const targetRef = ref(storage, imageUrl);
-      await deleteObject(targetRef);
-    } catch (err) {
-      console.warn('Non-fatal warning deleting Firebase Storage object:', err);
-    }
   }
 }
 
@@ -255,27 +354,31 @@ export async function checkR2Status(): Promise<{
   hasPublicUrl: boolean;
 }> {
   try {
-    const resp = await fetch('/api/r2');
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data?.configured) {
-        return {
-          configured: true,
-          bucket: data.bucket || 'walkathawa',
-          publicUrl: data.publicUrl || null,
-          projectId: firebaseConfig.projectId,
-          hasPublicUrl: Boolean(data.hasPublicUrl),
-        };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const resp = await fetch('/api/r2', { signal: controller.signal });
+      if (resp.ok && isJsonResponse(resp)) {
+        const data = await resp.json();
+        if (data?.configured) {
+          return {
+            configured: true,
+            bucket: data.bucket || 'walkathawa',
+            publicUrl: data.publicUrl || null,
+            hasPublicUrl: Boolean(data.hasPublicUrl),
+          };
+        }
       }
+    } finally {
+      clearTimeout(timer);
     }
   } catch {
     // ignore fetch error
   }
   return {
-    configured: Boolean(firebaseConfig.storageBucket),
-    bucket: firebaseConfig.storageBucket || null,
+    configured: false,
+    bucket: null,
     publicUrl: null,
-    projectId: firebaseConfig.projectId,
     hasPublicUrl: false,
   };
 }

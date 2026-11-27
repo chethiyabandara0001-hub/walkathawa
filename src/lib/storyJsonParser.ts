@@ -17,6 +17,7 @@ export interface ParsedJsonStory {
   collection: string;
   coverImage: string;
   images: string[];
+  hasCustomImage: boolean;
   published: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -43,6 +44,7 @@ export interface ParseStoriesJsonResult {
   detectedCategories: string[];
   detectedCollections: string[];
   totalBranchesExpanded: number;
+  storiesWithCustomImages: number;
   formatDetected: string;
 }
 
@@ -131,82 +133,468 @@ function extractStoryContent(obj: Record<string, unknown>): string {
   return desc;
 }
 
-function extractImages(
+const PRIORITY_SINGLE_IMAGE_KEYS = [
+  'coverimage',
+  'cover_image',
+  'cover',
+  'coverurl',
+  'cover_url',
+  'coverphoto',
+  'cover_photo',
+  'featuredimage',
+  'featured_image',
+  'featuredimageurl',
+  'featured_image_url',
+  'featuredmedia',
+  'featured_media',
+  'image',
+  'imageurl',
+  'image_url',
+  'imagesrc',
+  'image_src',
+  'img',
+  'imgurl',
+  'img_url',
+  'imgsrc',
+  'img_src',
+  'thumbnail',
+  'thumbnailurl',
+  'thumbnail_url',
+  'thumb',
+  'thumburl',
+  'thumb_url',
+  'mainimage',
+  'main_image',
+  'heroimage',
+  'hero_image',
+  'ogimage',
+  'og_image',
+  'photo',
+  'photourl',
+  'photo_url',
+  'picture',
+  'pictureurl',
+  'picture_url',
+  'pic',
+  'picurl',
+  'pic_url',
+  'poster',
+  'posterurl',
+  'poster_url',
+  'banner',
+  'bannerurl',
+  'banner_url',
+  'artwork',
+  'illustration',
+  'avatar',
+];
+
+const PRIORITY_LIST_IMAGE_KEYS = [
+  'images',
+  'imageurls',
+  'image_urls',
+  'imgurls',
+  'img_urls',
+  'gallery',
+  'galleryimages',
+  'gallery_images',
+  'photos',
+  'pictures',
+  'pics',
+  'thumbnails',
+  'thumbs',
+  'media',
+  'attachments',
+  'slides',
+];
+
+const NESTED_IMAGE_PROP_KEYS = [
+  'url',
+  'src',
+  'href',
+  'source_url',
+  'sourceUrl',
+  'secure_url',
+  'secureUrl',
+  'downloadURL',
+  'downloadUrl',
+  'cdnUrl',
+  'cdn_url',
+  'image',
+  'image_url',
+  'imageUrl',
+  'img',
+  'img_url',
+  'imgUrl',
+  'cover',
+  'coverImage',
+  'cover_image',
+  'thumbnail',
+  'thumbnail_url',
+  'thumbnailUrl',
+  'original',
+  'full',
+  'large',
+  'medium_large',
+  'medium',
+  'path',
+  'link',
+  'file',
+  'data',
+  'value',
+];
+
+const NON_IMAGE_META_KEY_RE =
+  /(?:alt|caption|title|credit|credits|copyright|width|height|size|bytes|mime|type|count|index|position|aspect|ratio|blurhash|placeholder|color|format|extension|ext|name|label|description|desc)$/i;
+
+const DYNAMIC_IMAGE_KEY_RE =
+  /(?:image|img|thumb|thumbnail|cover|photo|picture|pic|poster|banner|featured_?media|artwork|gallery)/i;
+
+const INVALID_IMAGE_LITERAL_SET = new Set([
+  'null',
+  'undefined',
+  'none',
+  'n/a',
+  'na',
+  'false',
+  'true',
+  '-',
+  '#',
+]);
+
+// Allow up to 12 MB raw data URLs in the parser so fitInlineImagesToFirestoreBudget()
+// can compress embedded base64 images cleanly down to Firestore-safe WebP/JPEG.
+const MAX_PARSED_DATA_URL_CHARS = 12_000_000;
+
+function extractOriginFromCandidate(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim().replace(/\\\//g, '/');
+  if (!cleaned) return '';
+  try {
+    const withProto = cleaned.startsWith('//')
+      ? `https:${cleaned}`
+      : /^https?:\/\//i.test(cleaned)
+      ? cleaned
+      : /^[a-z0-9.-]+\.[a-z]{2,}(?:\/|$)/i.test(cleaned)
+      ? `https://${cleaned}`
+      : '';
+    if (!withProto) return '';
+    return new URL(withProto).origin;
+  } catch {
+    return '';
+  }
+}
+
+function extractNodeBaseOrigin(
   obj: Record<string, unknown>,
-  inheritedImages: string[],
-  fallbackCoverImage: string
+  inheritedOrigin: string
+): string {
+  for (const key of [
+    'source',
+    'baseUrl',
+    'base_url',
+    'siteUrl',
+    'site_url',
+    'origin',
+    'domain',
+    'url',
+    'link',
+    'permalink',
+    'canonical',
+    'source_url',
+    'sourceUrl',
+  ]) {
+    const origin = extractOriginFromCandidate(obj[key]);
+    if (origin) return origin;
+  }
+  return inheritedOrigin;
+}
+
+function normalizeImageCandidate(raw: string, baseOrigin = ''): string {
+  let s = raw.trim();
+  if (!s) return '';
+
+  // Strip accidental surrounding quotes
+  if (
+    (s.startsWith('"') && s.endsWith('"')) ||
+    (s.startsWith("'") && s.endsWith("'"))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s || INVALID_IMAGE_LITERAL_SET.has(s.toLowerCase())) return '';
+
+  // Unescape JSON-escaped forward slashes (e.g. https:\/\/cdn.site.com\/a.jpg)
+  if (s.includes('\\/')) {
+    s = s.replace(/\\\//g, '/');
+  }
+
+  // Detect raw base64 image payloads missing the data:image/... prefix
+  if (!s.includes(' ') && s.length > 80 && /^[A-Za-z0-9+/=]+$/.test(s.slice(0, 64))) {
+    if (s.startsWith('/9j/')) {
+      s = `data:image/jpeg;base64,${s}`;
+    } else if (s.startsWith('iVBORw0KGgo')) {
+      s = `data:image/png;base64,${s}`;
+    } else if (s.startsWith('UklGR')) {
+      s = `data:image/webp;base64,${s}`;
+    } else if (s.startsWith('R0lGOD')) {
+      s = `data:image/gif;base64,${s}`;
+    }
+  }
+
+  if (s.startsWith('data:image/')) {
+    return s.length <= MAX_PARSED_DATA_URL_CHARS ? s : '';
+  }
+
+  // Protocol-relative URL (//cdn.example.com/a.jpg)
+  if (s.startsWith('//') && s.length > 4) {
+    s = `https:${s}`;
+  } else if (/^www\.[a-z0-9.-]+\.[a-z]{2,}\//i.test(s)) {
+    s = `https://${s}`;
+  } else if (
+    !/^https?:\/\//i.test(s) &&
+    /^[a-z0-9.-]+\.[a-z]{2,}\/.+\.(?:jpe?g|png|webp|gif|avif|svg|bmp)(?:\?.*)?$/i.test(s)
+  ) {
+    s = `https://${s}`;
+  }
+
+  if (/^https?:\/\//i.test(s)) {
+    const upgraded = ensureHttpsUrl(s);
+    return upgraded.length <= VALIDATION_LIMITS.POST_IMAGE_MAX_CHARS
+      ? upgraded
+      : '';
+  }
+
+  // Local app asset paths stay relative
+  if (
+    s.startsWith('/assets/') ||
+    s.startsWith('/images/') ||
+    s.startsWith('/icons/')
+  ) {
+    return s.length <= VALIDATION_LIMITS.POST_IMAGE_MAX_CHARS ? s : '';
+  }
+
+  // Resolve scraped relative paths against the JSON's source/url origin when available
+  if (s.startsWith('/') || /\.(?:jpe?g|png|webp|gif|avif|svg|bmp)(?:\?.*)?$/i.test(s)) {
+    if (baseOrigin) {
+      try {
+        const resolved = ensureHttpsUrl(new URL(s, baseOrigin).toString());
+        return resolved.length <= VALIDATION_LIMITS.POST_IMAGE_MAX_CHARS
+          ? resolved
+          : '';
+      } catch {
+        // fall through
+      }
+    }
+    if (s.startsWith('/')) {
+      return s.length <= VALIDATION_LIMITS.POST_IMAGE_MAX_CHARS ? s : '';
+    }
+  }
+
+  return '';
+}
+
+function extractInlineImagesFromText(text: string, baseOrigin = ''): string[] {
+  if (!text || text.length < 10) return [];
+  const found: string[] = [];
+
+  // HTML <img src="..."> or <img data-src="...">
+  const imgTagRe =
+    /<img\b[^>]*?(?:data-src|data-lazy-src|data-original|src)\s*=\s*["']([^"']+)["'][^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = imgTagRe.exec(text)) !== null) {
+    const normalized = normalizeImageCandidate(match[1], baseOrigin);
+    if (normalized) found.push(normalized);
+    if (found.length >= VALIDATION_LIMITS.POST_IMAGES_MAX_COUNT) break;
+  }
+
+  // Markdown ![alt](url)
+  if (found.length < VALIDATION_LIMITS.POST_IMAGES_MAX_COUNT) {
+    const mdImgRe = /!\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
+    while ((match = mdImgRe.exec(text)) !== null) {
+      const normalized = normalizeImageCandidate(match[1], baseOrigin);
+      if (normalized) found.push(normalized);
+      if (found.length >= VALIDATION_LIMITS.POST_IMAGES_MAX_COUNT) break;
+    }
+  }
+
+  return found;
+}
+
+function extractOwnImages(
+  obj: Record<string, unknown>,
+  baseOrigin = '',
+  contentHint = ''
 ): string[] {
   const rawUrls: string[] = [];
+  const seenObjects = new WeakSet<object>();
 
-  const pushUrl = (candidate: unknown) => {
+  const collectValue = (candidate: unknown, depth = 0): void => {
+    if (candidate == null || depth > 4) return;
+
     if (typeof candidate === 'string') {
-      const cleaned = ensureHttpsUrl(candidate.trim());
-      if (
-        cleaned &&
-        cleaned.length <= VALIDATION_LIMITS.POST_IMAGE_MAX_CHARS &&
-        (cleaned.startsWith('https://') ||
-          cleaned.startsWith('http://') ||
-          cleaned.startsWith('/') ||
-          cleaned.startsWith('data:image/'))
-      ) {
-        rawUrls.push(cleaned);
+      const normalized = normalizeImageCandidate(candidate, baseOrigin);
+      if (normalized) {
+        rawUrls.push(normalized);
       }
-    } else if (isPlainObject(candidate)) {
-      const nested = readFirstNonEmptyString(candidate, [
-        'url',
-        'src',
-        'href',
-        'image',
-        'path',
-      ]);
-      if (nested) pushUrl(nested);
+      return;
+    }
+
+    if (Array.isArray(candidate)) {
+      for (const entry of candidate) {
+        collectValue(entry, depth + 1);
+      }
+      return;
+    }
+
+    if (isPlainObject(candidate)) {
+      if (seenObjects.has(candidate)) return;
+      seenObjects.add(candidate);
+
+      for (const propKey of NESTED_IMAGE_PROP_KEYS) {
+        if (propKey in candidate) {
+          collectValue(candidate[propKey], depth + 1);
+        }
+      }
+
+      if (isPlainObject(candidate.sizes)) {
+        for (const sizeKey of [
+          'large',
+          'medium_large',
+          'full',
+          'medium',
+          'thumbnail',
+        ]) {
+          if (sizeKey in candidate.sizes) {
+            collectValue(candidate.sizes[sizeKey], depth + 1);
+          }
+        }
+      }
+
+      if (isPlainObject(candidate.media_details)) {
+        collectValue(candidate.media_details, depth + 1);
+      }
     }
   };
 
-  for (const key of [
-    'coverImage',
-    'cover_image',
-    'image',
-    'thumbnail',
-    'thumb',
-    'img',
-    'photo',
-    'picture',
-    'poster',
-    'banner',
-  ]) {
-    if (key in obj) {
-      if (Array.isArray(obj[key])) {
-        for (const entry of obj[key] as unknown[]) pushUrl(entry);
-      } else {
-        pushUrl(obj[key]);
+  // Build case-insensitive lookup of keys on obj
+  const lowerKeyMap = new Map<string, string[]>();
+  for (const key of Object.keys(obj)) {
+    const lower = key.toLowerCase();
+    const list = lowerKeyMap.get(lower);
+    if (list) list.push(key);
+    else lowerKeyMap.set(lower, [key]);
+  }
+
+  const visitedKeys = new Set<string>();
+  const inspectKey = (lowerKey: string) => {
+    const actualKeys = lowerKeyMap.get(lowerKey);
+    if (!actualKeys) return;
+    for (const actualKey of actualKeys) {
+      if (visitedKeys.has(actualKey)) continue;
+      visitedKeys.add(actualKey);
+      collectValue(obj[actualKey], 0);
+    }
+  };
+
+  // 1. Prioritized single cover image keys first (preserves primary cover order)
+  for (const key of PRIORITY_SINGLE_IMAGE_KEYS) {
+    inspectKey(key);
+  }
+
+  // 2. Prioritized gallery / image list keys
+  for (const key of PRIORITY_LIST_IMAGE_KEYS) {
+    inspectKey(key);
+  }
+
+  // 3. WordPress REST API _embedded['wp:featuredmedia']
+  if (isPlainObject(obj._embedded)) {
+    const embedded = obj._embedded;
+    if ('wp:featuredmedia' in embedded) {
+      collectValue(embedded['wp:featuredmedia'], 0);
+    }
+  }
+
+  // 4. Nested metadata wrappers (meta, metadata, seo, openGraph, og)
+  for (const metaKey of ['meta', 'metadata', 'seo', 'openGraph', 'opengraph', 'og']) {
+    const actualKeys = lowerKeyMap.get(metaKey.toLowerCase());
+    if (!actualKeys) continue;
+    for (const actualKey of actualKeys) {
+      const metaVal = obj[actualKey];
+      if (isPlainObject(metaVal)) {
+        for (const [k, v] of Object.entries(metaVal)) {
+          if (
+            DYNAMIC_IMAGE_KEY_RE.test(k) &&
+            !NON_IMAGE_META_KEY_RE.test(k)
+          ) {
+            collectValue(v, 1);
+          }
+        }
       }
     }
   }
 
-  for (const listKey of ['images', 'gallery', 'photos', 'media']) {
-    const val = obj[listKey];
-    if (Array.isArray(val)) {
-      for (const entry of val) pushUrl(entry);
-    } else if (typeof val === 'string') {
-      pushUrl(val);
+  // 5. Dynamic fallback scan for any other image-named key on the node
+  for (const key of Object.keys(obj)) {
+    if (visitedKeys.has(key)) continue;
+    if (
+      DYNAMIC_IMAGE_KEY_RE.test(key) &&
+      !NON_IMAGE_META_KEY_RE.test(key)
+    ) {
+      visitedKeys.add(key);
+      collectValue(obj[key], 0);
     }
   }
 
-  const deduped = Array.from(new Set(rawUrls)).slice(
+  // 6. Fallback: extract inline <img src="..."> or Markdown ![](...) from HTML/story content
+  if (rawUrls.length === 0) {
+    const htmlSources = [
+      contentHint,
+      typeof obj.html === 'string' ? obj.html : '',
+      typeof obj.content_html === 'string' ? obj.content_html : '',
+      typeof obj.contentHtml === 'string' ? obj.contentHtml : '',
+      typeof obj.body_html === 'string' ? obj.body_html : '',
+      typeof obj.bodyHtml === 'string' ? obj.bodyHtml : '',
+    ];
+    for (const src of htmlSources) {
+      if (!src) continue;
+      for (const inlineUrl of extractInlineImagesFromText(src, baseOrigin)) {
+        rawUrls.push(inlineUrl);
+      }
+    }
+  }
+
+  return Array.from(new Set(rawUrls)).slice(
     0,
     VALIDATION_LIMITS.POST_IMAGES_MAX_COUNT
   );
-  if (deduped.length > 0) return deduped;
+}
+
+function resolveStoryImages(
+  ownImages: string[],
+  inheritedImages: string[],
+  fallbackCoverImage: string
+): { images: string[]; hasCustomImage: boolean } {
+  if (ownImages.length > 0) {
+    return {
+      images: ownImages.slice(0, VALIDATION_LIMITS.POST_IMAGES_MAX_COUNT),
+      hasCustomImage: true,
+    };
+  }
 
   if (inheritedImages.length > 0) {
-    return inheritedImages.slice(0, VALIDATION_LIMITS.POST_IMAGES_MAX_COUNT);
+    return {
+      images: inheritedImages.slice(0, VALIDATION_LIMITS.POST_IMAGES_MAX_COUNT),
+      hasCustomImage: true,
+    };
   }
 
   const safeFallback = ensureHttpsUrl(
     (fallbackCoverImage || DEFAULT_FALLBACK_COVER_IMAGE).trim()
   );
-  return [safeFallback || DEFAULT_FALLBACK_COVER_IMAGE];
+  return {
+    images: [safeFallback || DEFAULT_FALLBACK_COVER_IMAGE],
+    hasCustomImage: false,
+  };
 }
 
 function extractCategory(
@@ -437,6 +825,7 @@ export function parseStoriesJson(
   );
 
   let totalBranchesExpanded = 0;
+  let storiesWithCustomImages = 0;
   let sequenceCounter = 0;
   const baseTimeMs = Date.now();
 
@@ -444,6 +833,7 @@ export function parseStoriesJson(
     category: string;
     collection: string;
     images: string[];
+    baseOrigin: string;
     parentTitle?: string;
     depth: number;
   }
@@ -488,23 +878,13 @@ export function parseStoriesJson(
       defaultCollection
     );
 
-    const nodeImages = extractImages(node, ctx.images, defaultCoverImage);
-    const hasOwnImage =
-      Boolean(
-        readFirstNonEmptyString(node, [
-          'coverImage',
-          'cover_image',
-          'image',
-          'thumbnail',
-          'thumb',
-          'img',
-          'photo',
-          'picture',
-          'poster',
-        ])
-      ) ||
-      (Array.isArray(node.images) && node.images.length > 0) ||
-      (Array.isArray(node.gallery) && node.gallery.length > 0);
+    const nodeOrigin = extractNodeBaseOrigin(node, ctx.baseOrigin);
+    const ownImages = extractOwnImages(node, nodeOrigin, nodeContent);
+    const { images: nodeImages, hasCustomImage } = resolveStoryImages(
+      ownImages,
+      ctx.images,
+      defaultCoverImage
+    );
 
     const isContainerOnlyNode =
       childBranches.length > 0 && !nodeContent;
@@ -551,6 +931,7 @@ export function parseStoriesJson(
 
       if (nodeCategory) detectedCategoriesSet.add(nodeCategory);
       if (explicitCollection) detectedCollectionsSet.add(explicitCollection);
+      if (hasCustomImage) storiesWithCustomImages++;
 
       stories.push({
         sourceIndex: sequenceCounter,
@@ -564,6 +945,7 @@ export function parseStoriesJson(
         collection: explicitCollection,
         coverImage: nodeImages[0],
         images: nodeImages,
+        hasCustomImage,
         published,
         createdAt,
         updatedAt,
@@ -600,7 +982,7 @@ export function parseStoriesJson(
           ? nodeTitle.slice(0, VALIDATION_LIMITS.POST_CATEGORY_MAX)
           : ctx.category);
 
-      const nextImages = hasOwnImage ? nodeImages : ctx.images;
+      const nextImages = ownImages.length > 0 ? ownImages : ctx.images;
 
       for (const branchGroup of childBranches) {
         branchGroup.items.forEach((child, idx) => {
@@ -608,6 +990,7 @@ export function parseStoriesJson(
             category: nextCategory,
             collection: nextCollection,
             images: nextImages,
+            baseOrigin: nodeOrigin,
             parentTitle: nodeTitle || ctx.parentTitle,
             depth: ctx.depth + 1,
           });
@@ -624,9 +1007,11 @@ export function parseStoriesJson(
       category: defaultCategory,
       collection: defaultCollection,
       images: [],
+      baseOrigin: '',
       depth: 0,
     });
   } else if (isPlainObject(parsed)) {
+    const rootOrigin = extractNodeBaseOrigin(parsed, '');
     const rootCollectionKey = ROOT_COLLECTION_KEYS.find((k) =>
       Array.isArray(parsed[k])
     );
@@ -635,14 +1020,12 @@ export function parseStoriesJson(
       formatDetected = `Wrapped JSON Object ("${rootCollectionKey}")`;
       const rootCat = extractCategory(parsed, '', defaultCategory);
       const rootCol = extractCollection(parsed, '', defaultCollection);
-      const rootImgs =
-        readFirstNonEmptyString(parsed, ['image', 'cover_image', 'coverImage'])
-          ? extractImages(parsed, [], defaultCoverImage)
-          : [];
+      const rootImgs = extractOwnImages(parsed, rootOrigin);
       visitNode(parsed[rootCollectionKey], `$.${rootCollectionKey}`, {
         category: rootCat,
         collection: rootCol,
         images: rootImgs,
+        baseOrigin: rootOrigin,
         depth: 0,
       });
     } else if (looksLikeStoryNode(parsed) || getChildBranchEntries(parsed).length > 0) {
@@ -654,6 +1037,7 @@ export function parseStoriesJson(
         category: defaultCategory,
         collection: defaultCollection,
         images: [],
+        baseOrigin: rootOrigin,
         depth: 0,
       });
     } else {
@@ -663,6 +1047,7 @@ export function parseStoriesJson(
       );
       if (mapEntries.length > 0) {
         formatDetected = 'Branch / Category Map Object';
+        const rootImgs = extractOwnImages(parsed, rootOrigin);
         for (const [groupKey, groupVal] of mapEntries) {
           const cleanGroup = IGNORED_GENERIC_CATEGORIES.has(groupKey.toLowerCase())
             ? defaultCategory
@@ -670,7 +1055,8 @@ export function parseStoriesJson(
           visitNode(groupVal, `$.${groupKey}`, {
             category: cleanGroup,
             collection: defaultCollection,
-            images: [],
+            images: rootImgs,
+            baseOrigin: rootOrigin,
             depth: 1,
           });
         }
@@ -690,6 +1076,7 @@ export function parseStoriesJson(
     detectedCategories: Array.from(detectedCategoriesSet).sort(),
     detectedCollections: Array.from(detectedCollectionsSet).sort(),
     totalBranchesExpanded,
+    storiesWithCustomImages,
     formatDetected,
   };
 }

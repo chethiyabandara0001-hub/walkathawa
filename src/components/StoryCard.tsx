@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Edit3, Trash2, Layers } from 'lucide-react';
 import { StoryPost } from '../types';
@@ -8,6 +8,7 @@ import {
   formatRelativeTime,
 } from '../utils/imageUtils';
 import { getTaxonomySlug } from '../lib/slugs';
+import { DEFAULT_FALLBACK_COVER_IMAGE } from '../lib/storyJsonParser';
 
 interface StoryCardProps {
   post: StoryPost;
@@ -20,10 +21,27 @@ export function StoryCard({
   priority = false,
   isLcpCandidate = false,
 }: StoryCardProps) {
-  const [imgError, setImgError] = useState(false);
+  const [imgAttemptIndex, setImgAttemptIndex] = useState(0);
   const [deleting, setDeleting] = useState(false);
   const { isAdmin, deletePost } = useApp();
   const navigate = useNavigate();
+
+  const candidateImages = useMemo(() => {
+    const raw = [
+      post.coverImage,
+      ...(Array.isArray(post.images) ? post.images : []),
+      DEFAULT_FALLBACK_COVER_IMAGE,
+    ]
+      .map((u) => ensureHttpsUrl(String(u || '').trim()))
+      .filter(Boolean);
+    return Array.from(new Set(raw));
+  }, [post.coverImage, post.images]);
+
+  useEffect(() => {
+    setImgAttemptIndex(0);
+  }, [post.id, post.coverImage]);
+
+  const activeImageSrc = candidateImages[imgAttemptIndex] || '';
 
   const relativeTime = formatRelativeTime(post.createdAt);
   const categoryLabel = post.category || 'වෙනත්';
@@ -62,9 +80,9 @@ export function StoryCard({
         to={postPath}
         className="block relative aspect-[4/3] w-full bg-[#0a1124] overflow-hidden border-b border-slate-200 dark:border-[#1e2f52] focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
       >
-        {!imgError && post.coverImage ? (
+        {activeImageSrc ? (
           <img
-            src={ensureHttpsUrl(post.coverImage)}
+            src={activeImageSrc}
             alt={post.title}
             width={800}
             height={600}
@@ -72,7 +90,9 @@ export function StoryCard({
             fetchPriority={isLcpCandidate ? 'high' : undefined}
             decoding="async"
             referrerPolicy="no-referrer"
-            onError={() => setImgError(true)}
+            onError={() =>
+              setImgAttemptIndex((prev) => prev + 1)
+            }
             className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
           />
         ) : (

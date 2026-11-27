@@ -148,6 +148,9 @@ export function BulkJsonUploader() {
     }
 
     const totalSizeBytes = loadedFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
+    const storiesWithCustomImages = allStories.filter(
+      (s) => s.hasCustomImage
+    ).length;
 
     return {
       stories: allStories,
@@ -155,6 +158,7 @@ export function BulkJsonUploader() {
       detectedCategories: Array.from(allCats).sort(),
       detectedCollections: Array.from(allCols).sort(),
       totalBranchesExpanded,
+      storiesWithCustomImages,
       duplicateCount,
       formatDetected: Array.from(formats).join(' + '),
       totalSizeBytes,
@@ -467,12 +471,27 @@ export function BulkJsonUploader() {
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
               <div className="p-3 rounded-lg bg-white dark:bg-[#111d38] border border-slate-200 dark:border-[#1e2f52]">
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Individual Stories
                 </p>
                 <p className="text-lg font-bold text-slate-950 dark:text-white tabular-nums">
+                  {parsedSummary.stories.length}
+                </p>
+              </div>
+              <div className="p-3 rounded-lg bg-white dark:bg-[#111d38] border border-slate-200 dark:border-[#1e2f52]">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  JSON Images Found
+                </p>
+                <p
+                  className={`text-lg font-bold tabular-nums ${
+                    parsedSummary.storiesWithCustomImages > 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {parsedSummary.storiesWithCustomImages} /{' '}
                   {parsedSummary.stories.length}
                 </p>
               </div>
@@ -629,6 +648,12 @@ export function BulkJsonUploader() {
                 <option value="overwrite">Overwrite / Update existing</option>
                 <option value="create_new">Always create new copy</option>
               </select>
+              {parsedSummary.duplicateCount > 0 &&
+                duplicateStrategy === 'skip' && (
+                  <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                    Tip: Choose &ldquo;Overwrite / Update existing&rdquo; to update images on already-uploaded stories.
+                  </p>
+                )}
             </div>
 
             <div>
@@ -665,8 +690,8 @@ export function BulkJsonUploader() {
                   className="rounded border-slate-300 dark:border-[#1e2f52]"
                 />
                 <span>
-                  Mirror external images to Storage/R2{' '}
-                  <span className="text-slate-400">(slower for 600+)</span>
+                  Mirror external images to R2 CDN{' '}
+                  <span className="text-slate-400">(when R2 is configured)</span>
                 </span>
               </label>
             </div>
@@ -727,7 +752,23 @@ export function BulkJsonUploader() {
                                 alt=""
                                 loading="lazy"
                                 referrerPolicy="no-referrer"
-                                className="w-9 h-7 rounded object-cover bg-[#0a1124] border border-slate-200 dark:border-[#1e2f52] shrink-0"
+                                onError={(e) => {
+                                  const target = e.currentTarget;
+                                  if (!target.dataset.fallbackApplied) {
+                                    target.dataset.fallbackApplied = '1';
+                                    target.src = DEFAULT_FALLBACK_COVER_IMAGE;
+                                  }
+                                }}
+                                title={
+                                  story.hasCustomImage
+                                    ? `JSON image (${story.images.length}): ${story.coverImage.slice(0, 120)}`
+                                    : 'Using fallback cover image'
+                                }
+                                className={`w-9 h-7 rounded object-cover bg-[#0a1124] border shrink-0 ${
+                                  story.hasCustomImage
+                                    ? 'border-emerald-500/60'
+                                    : 'border-slate-200 dark:border-[#1e2f52]'
+                                }`}
                               />
                               <div className="min-w-0">
                                 <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -735,6 +776,9 @@ export function BulkJsonUploader() {
                                 </p>
                                 <p className="text-[11px] font-mono text-slate-400 truncate">
                                   /posts/{story.slug}
+                                  {story.hasCustomImage && story.images.length > 1
+                                    ? ` · ${story.images.length} images`
+                                    : ''}
                                 </p>
                               </div>
                             </div>

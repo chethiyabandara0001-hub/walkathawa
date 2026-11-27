@@ -20,6 +20,7 @@ import {
   Search,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { firebaseConfig } from '../firebase';
 import { BulkJsonUploader } from '../components/BulkJsonUploader';
 import {
   SEOHead,
@@ -37,7 +38,6 @@ import {
   uploadImageFileToR2,
 } from '../utils/imageUtils';
 
-import { firebaseConfig } from '../firebase';
 import {
   SITE_ORIGIN,
   MAX_SEO_KEYWORDS_COUNT,
@@ -224,13 +224,13 @@ export function AdminPage() {
         [...prev, ...uploadedUrls].slice(0, VALIDATION_LIMITS.POST_IMAGES_MAX_COUNT)
       );
       setStatusMessage(
-        `Uploaded ${uploadedUrls.length} image(s) to Firebase Storage (${firebaseConfig.storageBucket}). Ready to save to Firestore.`
+        `Uploaded ${uploadedUrls.length} image(s). Ready to publish.`
       );
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : 'Failed to upload image to Firebase Storage.'
+          : 'Failed to upload image.'
       );
     } finally {
       setUploadingImage(false);
@@ -252,12 +252,12 @@ export function AdminPage() {
       const r2Url = await transferImageToR2(clean);
       setImages((prev) => [...prev, r2Url]);
       setImageUrlInput('');
-      setStatusMessage('Added image to Firebase Storage / Firestore.');
+      setStatusMessage('Added image link.');
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : 'Failed to add image URL to Firebase.'
+          : 'Failed to add image URL.'
       );
     } finally {
       setUploadingImage(false);
@@ -271,13 +271,13 @@ export function AdminPage() {
     try {
       const count = await syncArchiveToFirestore();
       setStatusMessage(
-        `Synced ${count} stories, ${categories.length} categories, ${collections.length} collections, and admin configuration to Firebase (${firebaseConfig.projectId}).`
+        `Synced ${count} stories, ${categories.length} categories, and ${collections.length} collections.`
       );
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : 'Failed to sync archive to Firestore. Verify Firestore Database is created and rules allow admin writes.'
+          : 'No database is connected yet.'
       );
     } finally {
       setSyncingArchive(false);
@@ -632,37 +632,18 @@ export function AdminPage() {
             <span className="font-mono text-xs text-slate-900 dark:text-slate-100">
               {ADMIN_EMAIL}
             </span>
-            ) to manage categories and stories in Firestore.
+            ) to manage stories, categories, collections, bulk JSON uploads, and
+            site-wide SEO keywords in Firestore.
           </p>
 
           {authError && (
-            <div className="p-4 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 text-left space-y-2.5">
-              <p className="text-xs font-semibold text-red-700 dark:text-red-300">
-                Sign-In Failed{authErrorCode ? ` (${authErrorCode})` : ''}
+            <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-left space-y-2">
+              <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                Sign-In Notice
               </p>
-              <p className="text-xs text-red-800 dark:text-red-200 leading-relaxed">
+              <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
                 {authError}
               </p>
-              {authErrorCode === 'auth/unauthorized-domain' && (
-                <div className="pt-1 space-y-2">
-                  <p className="text-[11px] text-slate-700 dark:text-slate-300">
-                    Add{' '}
-                    <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-black/40 font-mono">
-                      {typeof window !== 'undefined' ? window.location.hostname : 'walkathawa.com'}
-                    </code>{' '}
-                    (and <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-black/40 font-mono">walkathawa.com</code>) in Firebase Console:
-                  </p>
-                  <a
-                    href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-                  >
-                    <span>Open Firebase Authorized Domains Settings</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
-              )}
             </div>
           )}
 
@@ -997,16 +978,16 @@ export function AdminPage() {
                 )}
               </div>
 
-              {/* Image Management Section (Firebase Storage + Firestore) */}
+              {/* Image Management Section */}
               <div className="space-y-3 pt-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Story Images in Firebase ({images.length}/{VALIDATION_LIMITS.POST_IMAGES_MAX_COUNT}) *
+                    Story Images ({images.length}/{VALIDATION_LIMITS.POST_IMAGES_MAX_COUNT}) *
                   </label>
                   <span className="text-xs text-slate-500 dark:text-slate-400">
                     {r2Status?.configured
                       ? `Cloudflare R2 Active (${r2Status.bucket})`
-                      : `Storage: ${r2Status?.bucket || firebaseConfig.storageBucket}`}
+                      : 'Storage: Local / Direct URL'}
                   </span>
                 </div>
 
@@ -1014,7 +995,7 @@ export function AdminPage() {
                   <label className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-[#1e2f52] bg-slate-50 dark:bg-[#0a1124] text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#162544] transition-colors cursor-pointer shrink-0">
                     <Upload className="w-3.5 h-3.5" />
                     <span>
-                      {uploadingImage ? 'Uploading to Firebase...' : 'Upload Image(s) to Firebase'}
+                      {uploadingImage ? 'Uploading...' : 'Upload Image(s)'}
                     </span>
                     <input
                       type="file"
@@ -1163,17 +1144,21 @@ export function AdminPage() {
             </form>
           </div>
 
-          {/* Right 5 Columns: Firebase Project & Admin Config, Category Manager, Collection Manager & Stories Manager */}
+          {/* Right 5 Columns: Database Config, Category Manager, Collection Manager & Stories Manager */}
           <div className="lg:col-span-5 space-y-6">
-            {/* Firebase & Firestore Admin Configuration Card */}
+            {/* Database & Admin Configuration Card */}
             <div className="p-5 rounded-2xl border border-slate-200 dark:border-[#1e2f52] bg-white dark:bg-[#111d38] space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-950 dark:text-white">
-                    Firebase &amp; Firestore Configuration
+                    Firestore Database &amp; Admin Configuration
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Project: <code className="font-mono">{firebaseConfig.projectId}</code> · Bucket: <code className="font-mono">{firebaseConfig.storageBucket}</code>
+                    Project: <code className="font-mono">{firebaseConfig.projectId}</code> · Live docs:{' '}
+                    <strong className="text-slate-800 dark:text-slate-200">{firestorePostsCount}</strong>
+                  </p>
+                  <p className="text-[11px] text-slate-400 dark:text-slate-500 font-mono truncate max-w-[260px]">
+                    DB: {firebaseConfig.firestoreDatabaseId}
                   </p>
                 </div>
                 <button
@@ -1182,7 +1167,7 @@ export function AdminPage() {
                   onClick={handleSyncToFirebase}
                   className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#162544] dark:bg-blue-600 text-white hover:opacity-90 transition-opacity cursor-pointer shrink-0 disabled:opacity-50"
                 >
-                  {syncingArchive ? 'Syncing...' : 'Sync All to Firestore'}
+                  {syncingArchive ? 'Syncing...' : 'Sync Archive'}
                 </button>
               </div>
 

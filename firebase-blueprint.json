@@ -1,73 +1,94 @@
 {
   "entities": {
-    "Post": {
-      "title": "Post",
-      "description": "A visual story post containing title, cover image, gallery images, narrative content, category, and collection.",
+    "StoryPost": {
+      "title": "StoryPost",
+      "description": "A published or draft Sinhala story post stored in Firestore.",
       "type": "object",
       "properties": {
         "title": {
           "type": "string",
-          "description": "Headline of the story",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 300,
+          "description": "Story title displayed as H1 and SEO title."
         },
         "slug": {
           "type": "string",
-          "description": "URL-friendly slug for the story",
           "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Canonical URL slug for the story."
+        },
+        "canonicalSlug": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9_-]*$",
+          "description": "Optional canonical slug override for duplicate posts."
+        },
+        "legacySlug": {
+          "type": "string",
           "maxLength": 200,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "description": "Previous legacy slug for 301 redirect compatibility."
         },
         "excerpt": {
           "type": "string",
-          "description": "Short summary of the story",
-          "minLength": 0,
-          "maxLength": 600
+          "maxLength": 1000,
+          "description": "Short summary or meta description for the story."
         },
         "content": {
           "type": "string",
-          "description": "Full story narrative text",
           "minLength": 1,
-          "maxLength": 100000
+          "maxLength": 150000,
+          "description": "Full story body text separated by paragraphs."
         },
         "category": {
           "type": "string",
-          "description": "Category name for organizing stories",
-          "minLength": 1,
-          "maxLength": 80
+          "maxLength": 100,
+          "description": "Category display name."
+        },
+        "categorySlug": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Romanized URL slug for the category."
         },
         "collection": {
           "type": "string",
-          "description": "Curated collection name",
-          "minLength": 1,
-          "maxLength": 80
+          "maxLength": 100,
+          "description": "Optional series/collection display name."
+        },
+        "collectionSlug": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Romanized URL slug for the collection."
         },
         "coverImage": {
           "type": "string",
-          "description": "Primary image URL or encoded image string shown in gallery and top of post",
           "minLength": 1,
-          "maxLength": 750000
+          "maxLength": 750000,
+          "description": "Primary cover image URL."
         },
         "images": {
           "type": "array",
-          "description": "List of images attached to the story (max 10)",
-          "maxLength": 10
+          "description": "Up to 20 image URLs associated with the story."
         },
         "authorEmail": {
           "type": "string",
-          "description": "Admin author email address",
           "minLength": 3,
-          "maxLength": 120
+          "maxLength": 254,
+          "description": "Author or administrator email."
+        },
+        "published": {
+          "type": "boolean",
+          "description": "Whether the story is publicly visible."
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server creation timestamp"
+          "description": "Server timestamp when the story was created."
         },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server last updated timestamp"
+          "description": "Server timestamp when the story was last updated."
         }
       },
       "required": [
@@ -80,115 +101,195 @@
         "coverImage",
         "images",
         "authorEmail",
+        "published",
         "createdAt",
         "updatedAt"
       ]
     },
-    "Comment": {
-      "title": "Comment",
-      "description": "A reader comment on a story post.",
+    "StoryComment": {
+      "title": "StoryComment",
+      "description": "A reader comment attached to a specific story post.",
       "type": "object",
       "properties": {
         "postId": {
           "type": "string",
-          "description": "ID of the parent story post",
           "minLength": 1,
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Parent post document ID."
         },
         "authorName": {
           "type": "string",
-          "description": "Display name of the commenter",
           "minLength": 1,
-          "maxLength": 80
+          "maxLength": 100,
+          "description": "Display name of the commenter."
         },
         "content": {
           "type": "string",
-          "description": "Comment body text",
           "minLength": 1,
-          "maxLength": 2000
+          "maxLength": 5000,
+          "description": "Comment body text."
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server creation timestamp"
+          "description": "Server timestamp when the comment was created."
         }
       },
-      "required": ["postId", "authorName", "content", "createdAt"]
+      "required": [
+        "postId",
+        "authorName",
+        "content",
+        "createdAt"
+      ]
     },
-    "Admin": {
-      "title": "Admin",
-      "description": "Admin role assignment document.",
-      "type": "object",
-      "properties": {
-        "email": {
-          "type": "string",
-          "description": "Verified admin email",
-          "minLength": 3,
-          "maxLength": 120
-        }
-      },
-      "required": ["email"]
-    },
-    "SiteSettings": {
-      "title": "SiteSettings",
-      "description": "Site-wide taxonomy (categories, collections) and admin configuration stored in Firestore.",
+    "TaxonomySettings": {
+      "title": "TaxonomySettings",
+      "description": "Global site categories, collections, deleted post IDs, and archive seed state.",
       "type": "object",
       "properties": {
         "categories": {
           "type": "array",
-          "description": "List of story categories",
-          "maxLength": 100
+          "description": "Bounded list of category names (max 200)."
         },
         "collections": {
           "type": "array",
-          "description": "List of story collections",
-          "maxLength": 100
+          "description": "Bounded list of collection names (max 200)."
         },
-        "adminEmails": {
+        "deletedPostIds": {
           "type": "array",
-          "description": "Authorized administrator emails",
-          "maxLength": 20
+          "description": "Bounded list of deleted static archive post IDs (max 1000)."
         },
-        "primaryAdminEmail": {
+        "initialArchiveSeeded": {
+          "type": "boolean",
+          "description": "True once the initial archive has been synced into Firestore."
+        },
+        "updatedAt": {
           "type": "string",
-          "description": "Primary administrator email",
-          "maxLength": 120
-        },
-        "projectId": {
-          "type": "string",
-          "description": "Active Firebase project ID",
-          "maxLength": 120
-        },
-        "storageBucket": {
-          "type": "string",
-          "description": "Active Firebase storage bucket",
-          "maxLength": 200
-        },
-        "seoKeywords": {
-          "type": "array",
-          "description": "Admin-managed site-wide SEO keywords applied to meta keywords and JSON-LD",
-          "maxLength": 150
+          "format": "date-time",
+          "description": "Server timestamp of the last taxonomy update."
         }
-      }
+      },
+      "required": [
+        "categories",
+        "collections",
+        "deletedPostIds",
+        "initialArchiveSeeded",
+        "updatedAt"
+      ]
+    },
+    "SeoSettings": {
+      "title": "SeoSettings",
+      "description": "Site-wide SEO keywords applied to meta tags, JSON-LD, and edge worker.",
+      "type": "object",
+      "properties": {
+        "keywords": {
+          "type": "array",
+          "description": "Bounded list of site-wide SEO keyword phrases (max 60)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last SEO update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Admin email that saved the SEO settings."
+        }
+      },
+      "required": [
+        "keywords",
+        "updatedAt"
+      ]
+    },
+    "AdminSettings": {
+      "title": "AdminSettings",
+      "description": "Restricted list of authorized administrator emails (admin-only PII).",
+      "type": "object",
+      "properties": {
+        "emails": {
+          "type": "array",
+          "description": "Bounded list of authorized admin email addresses (1..20)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last admin list update."
+        }
+      },
+      "required": [
+        "emails",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "UID-keyed administrator record for RBAC verification.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Firebase Auth UID of the administrator."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified administrator email."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
     "/posts/{postId}": {
-      "schema": { "$ref": "#/entities/Post" },
-      "description": "Publicly readable stories managed exclusively by the verified admin."
+      "schema": {
+        "$ref": "#/entities/StoryPost"
+      },
+      "description": "Published and draft story posts."
     },
     "/posts/{postId}/comments/{commentId}": {
-      "schema": { "$ref": "#/entities/Comment" },
-      "description": "Reader comments belonging to a specific story post."
+      "schema": {
+        "$ref": "#/entities/StoryComment"
+      },
+      "description": "Reader comments scoped to a parent story post."
     },
-    "/settings/{settingId}": {
-      "schema": { "$ref": "#/entities/SiteSettings" },
-      "description": "Taxonomy and admin configuration settings."
+    "/settings/taxonomy": {
+      "schema": {
+        "$ref": "#/entities/TaxonomySettings"
+      },
+      "description": "Global categories, collections, deletedPostIds, and seed state."
+    },
+    "/settings/seo": {
+      "schema": {
+        "$ref": "#/entities/SeoSettings"
+      },
+      "description": "Global site-wide SEO keywords managed in the Admin Panel."
+    },
+    "/settings/admin": {
+      "schema": {
+        "$ref": "#/entities/AdminSettings"
+      },
+      "description": "Admin-only authorized administrator email list (PII isolated)."
     },
     "/admins/{adminUid}": {
-      "schema": { "$ref": "#/entities/Admin" },
-      "description": "Admin directory collection."
+      "schema": {
+        "$ref": "#/entities/AdminRecord"
+      },
+      "description": "UID-keyed admin RBAC registry."
     }
   }
 }

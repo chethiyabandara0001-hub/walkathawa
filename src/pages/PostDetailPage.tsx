@@ -1,17 +1,6 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { Link, Navigate, useParams, useNavigate } from 'react-router-dom';
 import {
-  collection,
-  doc,
-  onSnapshot,
-  orderBy,
-  query,
-  setDoc,
-  deleteDoc,
-  serverTimestamp,
-  Timestamp,
-} from 'firebase/firestore';
-import {
   ArrowLeft,
   ArrowRight,
   Trash2,
@@ -25,11 +14,17 @@ import {
   Layers,
 } from 'lucide-react';
 import {
-  checkFirestoreDatabaseExists,
-  db,
-  handleFirestoreError,
-  OperationType,
-} from '../firebase';
+  Timestamp,
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useApp } from '../context/AppContext';
 import { StoryCard } from '../components/StoryCard';
 import { NotFoundPage } from './NotFoundPage';
@@ -87,46 +82,46 @@ export function PostDetailPage() {
   }, [decodedId]);
 
   useEffect(() => {
-    if (!post || typeof window === 'undefined') return;
-    let isCancelled = false;
-    let unsubscribe: (() => void) | undefined;
+    if (!post) {
+      setComments([]);
+      return;
+    }
 
-    checkFirestoreDatabaseExists().then((exists) => {
-      if (isCancelled || !exists) return;
-      const q = query(
-        collection(db, 'posts', post.id, 'comments'),
-        orderBy('createdAt', 'desc')
-      );
+    const commentsPath = `posts/${post.id}/comments`;
+    const commentsQuery = query(
+      collection(db, 'posts', post.id, 'comments'),
+      where('postId', '==', post.id)
+    );
 
-      unsubscribe = onSnapshot(
-        q,
-        (snapshot) => {
-          const list: StoryComment[] = snapshot.docs.map((docSnap) => {
-            const data = docSnap.data();
-            const createdAt =
-              data.createdAt instanceof Timestamp
-                ? data.createdAt.toDate()
-                : new Date();
-            return {
-              id: docSnap.id,
-              postId: String(data.postId || post.id),
-              authorName: String(data.authorName || 'Reader'),
-              content: String(data.content || ''),
-              createdAt,
-            };
-          });
-          setComments(list);
-        },
-        () => {
-          // Keep empty comments if offline or database not yet initialized
-        }
-      );
-    });
+    const unsub = onSnapshot(
+      commentsQuery,
+      (snapshot) => {
+        const list: StoryComment[] = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data();
+          const rawTs = data.createdAt;
+          const createdAt =
+            rawTs instanceof Timestamp
+              ? rawTs.toDate()
+              : rawTs && typeof rawTs === 'object' && 'toDate' in rawTs
+              ? (rawTs as { toDate: () => Date }).toDate()
+              : new Date();
+          return {
+            id: docSnap.id,
+            postId: String(data.postId || post.id),
+            authorName: String(data.authorName || 'Reader'),
+            content: String(data.content || ''),
+            createdAt,
+          };
+        });
+        list.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        setComments(list);
+      },
+      (error) => {
+        console.warn(`Firestore comments listener (${commentsPath}):`, error.message);
+      }
+    );
 
-    return () => {
-      isCancelled = true;
-      if (unsubscribe) unsubscribe();
-    };
+    return () => unsub();
   }, [post?.id]);
 
   // Compute Related Stories using circular ring rotation around the current story
@@ -369,10 +364,17 @@ export function PostDetailPage() {
         createdAt: serverTimestamp(),
       });
       setCommentText('');
-      setCommentFeedback('Comment published.');
+      setCommentFeedback('Comment published to Firestore.');
     } catch (error) {
-      setCommentFeedback('Unable to post comment right now.');
-      handleFirestoreError(error, OperationType.CREATE, commentPath);
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
+        setCommentFeedback(
+          'Comments require this story to be synced in Firestore first (sync via Admin Panel).'
+        );
+      } else {
+        setCommentFeedback('Unable to post comment right now.');
+      }
+      console.error('Comment write error:', commentPath, msg);
     } finally {
       setSubmittingComment(false);
     }

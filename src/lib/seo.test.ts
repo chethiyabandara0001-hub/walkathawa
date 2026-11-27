@@ -205,6 +205,11 @@ test('Dynamic Firestore sitemap sync includes newly published stories and exclud
   const xml = await buildSitemapXml({
     fetchFn: mockFetch as unknown as typeof fetch,
     bypassCache: true,
+    firebaseConfig: {
+      projectId: 'test-project',
+      apiKey: 'test-api-key',
+      firestoreDatabaseId: '(default)',
+    },
   });
 
   assert.ok(xml.includes('<loc>https://walkathawa.com/</loc>'));
@@ -317,7 +322,13 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
     return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
   };
 
-  const env = { ASSETS: mockAssets, FETCH_FN: mockFirestoreFetch };
+  const env = {
+    ASSETS: mockAssets,
+    FETCH_FN: mockFirestoreFetch,
+    FIREBASE_PROJECT_ID: 'test-project',
+    FIREBASE_API_KEY: 'test-api-key',
+    FIREBASE_DATABASE_ID: '(default)',
+  };
 
   // 1. Old .site domain 1-to-1 single-hop 301 redirects
   const rSiteRoot = await worker.fetch(new Request('https://www.walkathawa.site/'), env);

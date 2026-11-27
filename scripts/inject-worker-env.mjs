@@ -6,7 +6,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const srcWorkerPath = path.resolve(__dirname, '../public/_worker.js');
 const distWorkerPath = path.resolve(__dirname, '../dist/_worker.js');
 const redirectsFilePath = path.resolve(__dirname, '../public/_redirects');
-const firebaseConfigPath = path.resolve(__dirname, '../firebase-applet-config.json');
 const prerenderedDataPath = path.resolve(__dirname, '../src/data/prerenderedData.json');
 
 async function run() {
@@ -42,21 +41,24 @@ async function run() {
       console.warn('Could not inject legacy redirects into worker:', e.message);
     }
 
-    // 2. Inject public Firebase client identifiers (no private credentials) for dynamic Firestore sitemap & SSR fallback
+    // 2. Inject public Firebase config from firebase-applet-config.json for live Firestore edge sitemap, SSR & SEO keywords
     try {
-      const rawFb = await fs.readFile(firebaseConfigPath, 'utf8');
-      const fb = JSON.parse(rawFb);
-      const publicFirebaseConfig = {
-        projectId: String(fb.projectId || ''),
-        apiKey: String(fb.apiKey || ''),
-        firestoreDatabaseId: String(fb.firestoreDatabaseId || '(default)'),
+      const fbConfigPath = path.resolve(__dirname, '../firebase-applet-config.json');
+      const rawFb = await fs.readFile(fbConfigPath, 'utf8');
+      const fbJson = JSON.parse(rawFb);
+      const publicFbConfig = {
+        projectId: String(fbJson.projectId || '').trim(),
+        apiKey: String(fbJson.apiKey || '').trim(),
+        firestoreDatabaseId: String(fbJson.firestoreDatabaseId || '(default)').trim(),
       };
-      workerCode = workerCode.replace(
-        'const FIREBASE_PUBLIC_CONFIG = {};',
-        `const FIREBASE_PUBLIC_CONFIG = ${JSON.stringify(publicFirebaseConfig)};`
-      );
+      if (publicFbConfig.projectId && publicFbConfig.apiKey) {
+        workerCode = workerCode.replace(
+          'const FIREBASE_PUBLIC_CONFIG = {};',
+          `const FIREBASE_PUBLIC_CONFIG = ${JSON.stringify(publicFbConfig)};`
+        );
+      }
     } catch (e) {
-      console.warn('Could not inject Firebase public config into worker:', e.message);
+      console.warn('Could not inject Firebase config into worker:', e.message);
     }
 
     // 3. Inject lightweight static archive index (metadata only, no story body) for dynamic sitemap merging
@@ -107,7 +109,7 @@ async function run() {
 
     await fs.writeFile(distWorkerPath, workerCode, 'utf8');
     console.log(
-      'Configured dist/_worker.js with 301 redirects, public Firebase config, and archive index.'
+      'Configured dist/_worker.js with 301 redirects and archive index.'
     );
   } catch (err) {
     console.warn('Skipping dist/_worker.js post-build step:', err.message);

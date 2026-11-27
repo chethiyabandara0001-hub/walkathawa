@@ -294,38 +294,79 @@ export async function fetchLiveFirestoreSitemapData(firebaseConfig, fetchFn = fe
   const timer = setTimeout(() => controller.abort(), 3500);
 
   try {
-    const [postsResp, taxResp] = await Promise.all([
-      fetchFn(`${base}/posts?pageSize=300&${maskParams}&${keyParam}`, {
+    const queryBody = JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'posts' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'published' },
+            op: 'EQUAL',
+            value: { booleanValue: true },
+          },
+        },
+        select: {
+          fields: [
+            { fieldPath: 'slug' },
+            { fieldPath: 'title' },
+            { fieldPath: 'category' },
+            { fieldPath: 'collection' },
+            { fieldPath: 'published' },
+            { fieldPath: 'createdAt' },
+            { fieldPath: 'updatedAt' },
+          ],
+        },
+        limit: 2000,
+      },
+    });
+
+    const [runQueryResp, taxResp] = await Promise.all([
+      fetchFn(`${base}:runQuery?${keyParam}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: queryBody,
         signal: controller.signal,
-      }),
+      }).catch(() => null),
       fetchFn(`${base}/settings/taxonomy?${keyParam}`, {
         signal: controller.signal,
       }).catch(() => null),
     ]);
 
-    if (!postsResp || !postsResp.ok) {
-      return null;
-    }
-
     const allDocs = [];
-    let pageJson = await postsResp.json();
-    if (Array.isArray(pageJson.documents)) {
-      allDocs.push(...pageJson.documents);
-    }
-
-    let pageLoops = 0;
-    while (pageJson.nextPageToken && pageLoops < 10) {
-      pageLoops++;
-      const nextResp = await fetchFn(
-        `${base}/posts?pageSize=300&pageToken=${encodeURIComponent(
-          pageJson.nextPageToken
-        )}&${maskParams}&${keyParam}`,
+    if (runQueryResp && runQueryResp.ok) {
+      const rows = await runQueryResp.json();
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          if (row?.document) allDocs.push(row.document);
+        }
+      }
+    } else {
+      // Fallback for mocked REST endpoints
+      const postsResp = await fetchFn(
+        `${base}/posts?pageSize=300&${maskParams}&${keyParam}`,
         { signal: controller.signal }
       );
-      if (!nextResp.ok) break;
-      pageJson = await nextResp.json();
+      if (!postsResp || !postsResp.ok) {
+        return null;
+      }
+      let pageJson = await postsResp.json();
       if (Array.isArray(pageJson.documents)) {
         allDocs.push(...pageJson.documents);
+      }
+
+      let pageLoops = 0;
+      while (pageJson.nextPageToken && pageLoops < 10) {
+        pageLoops++;
+        const nextResp = await fetchFn(
+          `${base}/posts?pageSize=300&pageToken=${encodeURIComponent(
+            pageJson.nextPageToken
+          )}&${maskParams}&${keyParam}`,
+          { signal: controller.signal }
+        );
+        if (!nextResp.ok) break;
+        pageJson = await nextResp.json();
+        if (Array.isArray(pageJson.documents)) {
+          allDocs.push(...pageJson.documents);
+        }
       }
     }
 
@@ -391,7 +432,14 @@ export async function fetchLiveFirestoreSitemapData(firebaseConfig, fetchFn = fe
   }
 }
 
-export async function buildSitemapXml({ fetchFn = fetch, bypassCache = false } = {}) {
+/**
+ * @param {{ fetchFn?: typeof fetch, bypassCache?: boolean, firebaseConfig?: { projectId?: string, apiKey?: string, firestoreDatabaseId?: string } | null }} [options]
+ */
+export async function buildSitemapXml({
+  fetchFn = fetch,
+  bypassCache = false,
+  firebaseConfig = null,
+} = {}) {
   const now = Date.now();
   if (!bypassCache && cachedSitemap.xml && cachedSitemap.expiresAt > now) {
     return cachedSitemap.xml;
@@ -409,46 +457,59 @@ export async function buildSitemapXml({ fetchFn = fetch, bypassCache = false } =
   }
 
   try {
-    const rawConfig = await fs.readFile(
-      path.resolve(__dirname, '../firebase-applet-config.json'),
-      'utf8'
-    );
-    const firebaseConfig = JSON.parse(rawConfig);
-    const liveData = await fetchLiveFirestoreSitemapData(firebaseConfig, fetchFn);
+    let resolvedFirebaseConfig = firebaseConfig;
+    if (!resolvedFirebaseConfig) {
+      try {
+        const rawFb = await fs.readFile(
+          path.resolve(__dirname, '../firebase-applet-config.json'),
+          'utf8'
+        );
+        resolvedFirebaseConfig = JSON.parse(rawFb);
+      } catch {
+        resolvedFirebaseConfig = null;
+      }
+    }
 
-    if (liveData) {
-      const deletedSet = new Set(liveData.deletedPostIds || []);
-      const liveIds = new Set(liveData.posts.map((p) => p.id));
-      const liveSlugs = new Set(liveData.posts.map((p) => p.slug));
-      const livePublished = liveData.posts.filter(
-        (p) => p.published !== false && !deletedSet.has(p.id)
+    if (resolvedFirebaseConfig) {
+      const liveData = await fetchLiveFirestoreSitemapData(
+        resolvedFirebaseConfig,
+        fetchFn
       );
 
-      const mergedPosts = liveData.initialArchiveSeeded
-        ? livePublished
-        : [
-            ...livePublished,
-            ...(snapshot.posts || []).filter(
-              (p) =>
-                p.published !== false &&
-                !deletedSet.has(p.id) &&
-                !liveIds.has(p.id) &&
-                !liveSlugs.has(p.slug)
-            ),
-          ];
+      if (liveData) {
+        const deletedSet = new Set(liveData.deletedPostIds || []);
+        const liveIds = new Set(liveData.posts.map((p) => p.id));
+        const liveSlugs = new Set(liveData.posts.map((p) => p.slug));
+        const livePublished = liveData.posts.filter(
+          (p) => p.published !== false && !deletedSet.has(p.id)
+        );
 
-      const xml = buildSitemapXmlFromDataset({
-        posts: mergedPosts,
-        categories: liveData.initialArchiveSeeded
-          ? liveData.categories
-          : [...(snapshot.categories || []), ...(liveData.categories || [])],
-        collections: liveData.initialArchiveSeeded
-          ? liveData.collections
-          : [...(snapshot.collections || []), ...(liveData.collections || [])],
-      });
+        const mergedPosts = liveData.initialArchiveSeeded
+          ? livePublished
+          : [
+              ...livePublished,
+              ...(snapshot.posts || []).filter(
+                (p) =>
+                  p.published !== false &&
+                  !deletedSet.has(p.id) &&
+                  !liveIds.has(p.id) &&
+                  !liveSlugs.has(p.slug)
+              ),
+            ];
 
-      cachedSitemap = { xml, expiresAt: now + CACHE_TTL_MS };
-      return xml;
+        const xml = buildSitemapXmlFromDataset({
+          posts: mergedPosts,
+          categories: liveData.initialArchiveSeeded
+            ? liveData.categories
+            : [...(snapshot.categories || []), ...(liveData.categories || [])],
+          collections: liveData.initialArchiveSeeded
+            ? liveData.collections
+            : [...(snapshot.collections || []), ...(liveData.collections || [])],
+        });
+
+        cachedSitemap = { xml, expiresAt: now + CACHE_TTL_MS };
+        return xml;
+      }
     }
   } catch {
     // Fallback to static sitemap

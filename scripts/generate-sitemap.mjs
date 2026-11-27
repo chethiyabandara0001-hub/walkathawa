@@ -2,7 +2,15 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeApp } from 'firebase/app';
-import { getFirestore, collection, getDocs, doc, getDoc, Timestamp } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  getFirestore,
+  query,
+  where,
+} from 'firebase/firestore';
 import { buildRobotsTxt } from '../api/robots.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -364,132 +372,111 @@ async function generateSeoDataAndSitemap() {
     // ignore if file does not exist yet
   }
 
+  // Fetch live published posts & taxonomy from the newly provisioned Firestore database
   try {
-    const rawConfig = await fs.readFile(
-      path.resolve(__dirname, '../firebase-applet-config.json'),
-      'utf8'
-    );
-    const firebaseConfig = JSON.parse(rawConfig);
-    const dbId =
-      firebaseConfig.firestoreDatabaseId &&
-      firebaseConfig.firestoreDatabaseId !== '(default)'
-        ? firebaseConfig.firestoreDatabaseId
-        : '(default)';
+    const fbConfigPath = path.resolve(__dirname, '../firebase-applet-config.json');
+    const rawFbConfig = await fs.readFile(fbConfigPath, 'utf8');
+    const firebaseConfig = JSON.parse(rawFbConfig);
 
-    const checkUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      firebaseConfig.projectId
-    )}/databases/${encodeURIComponent(dbId)}/documents/posts?key=${encodeURIComponent(
-      firebaseConfig.apiKey
-    )}&pageSize=1`;
-    const checkResp = await fetch(checkUrl).catch(() => null);
-
-    let postsSnap = null;
-    let taxSnap = null;
-
-    if (checkResp && checkResp.status !== 404) {
+    if (firebaseConfig?.projectId && firebaseConfig?.apiKey) {
       const app = initializeApp(firebaseConfig);
-      const db =
-        dbId !== '(default)' ? getFirestore(app, dbId) : getFirestore(app);
+      const db = getFirestore(
+        app,
+        firebaseConfig.firestoreDatabaseId || '(default)'
+      );
 
-      const withTimeout = (promise, ms = 3500) =>
-        Promise.race([
-          promise,
-          new Promise((resolve) => setTimeout(() => resolve(null), ms)),
-        ]);
-
-      [postsSnap, taxSnap] = await Promise.all([
-        withTimeout(getDocs(collection(db, 'posts')).catch(() => null)),
-        withTimeout(getDoc(doc(db, 'settings', 'taxonomy')).catch(() => null)),
+      const [postsSnap, taxSnap] = await Promise.all([
+        getDocs(
+          query(collection(db, 'posts'), where('published', '==', true))
+        ).catch(() => null),
+        getDoc(doc(db, 'settings', 'taxonomy')).catch(() => null),
       ]);
-    }
 
-    if (taxSnap && typeof taxSnap.exists === 'function' && taxSnap.exists()) {
-      const data = taxSnap.data();
-      legacyCleaned = data?.legacyDefaultsRemoved !== false;
-      initialArchiveSeeded = Boolean(data?.initialArchiveSeeded);
-      if (Array.isArray(data?.deletedPostIds)) {
-        for (const id of data.deletedPostIds) {
-          const cleanId = String(id || '').trim();
-          if (cleanId) deletedPostIds.add(cleanId);
-        }
-      }
-      if (Array.isArray(data?.categories)) {
-        for (const c of data.categories) {
-          const clean = String(c || '').trim();
-          if (clean && (legacyCleaned || !LEGACY_DEFAULT_CATEGORIES.includes(clean))) {
-            discoveredCategories.add(clean);
+      if (taxSnap && taxSnap.exists()) {
+        const taxData = taxSnap.data();
+        if (Array.isArray(taxData.categories)) {
+          for (const c of taxData.categories) {
+            const clean = String(c || '').trim();
+            if (clean && !LEGACY_DEFAULT_CATEGORIES.includes(clean)) {
+              discoveredCategories.add(clean);
+            }
           }
         }
-      }
-      if (Array.isArray(data?.collections)) {
-        for (const c of data.collections) {
-          const clean = String(c || '').trim();
-          if (clean && (legacyCleaned || !LEGACY_DEFAULT_COLLECTIONS.includes(clean))) {
-            discoveredCollections.add(clean);
+        if (Array.isArray(taxData.collections)) {
+          for (const c of taxData.collections) {
+            const clean = String(c || '').trim();
+            if (clean && !LEGACY_DEFAULT_COLLECTIONS.includes(clean)) {
+              discoveredCollections.add(clean);
+            }
           }
         }
-      }
-    }
-
-    if (postsSnap && typeof postsSnap.forEach === 'function') {
-      postsSnap.forEach((docSnap) => {
-        if (LEGACY_SEED_POST_IDS.includes(docSnap.id)) return;
-        if (deletedPostIds.has(docSnap.id)) return;
-        const data = docSnap.data();
-        if (data.published === false) {
-          unpublishedPostIds.add(docSnap.id);
-          return;
+        if (Array.isArray(taxData.deletedPostIds)) {
+          for (const delId of taxData.deletedPostIds) {
+            if (delId) deletedPostIds.add(String(delId));
+          }
         }
+        if (taxData.initialArchiveSeeded === true) {
+          initialArchiveSeeded = true;
+        }
+      }
 
-        const rawCat = String(data.category || '').trim();
-        const cat =
-          LEGACY_DEFAULT_CATEGORIES.includes(rawCat) && !legacyCleaned ? '' : rawCat;
-        if (cat) discoveredCategories.add(cat);
-
-        const rawCol = String(data.collection || '').trim();
-        const col =
-          LEGACY_DEFAULT_COLLECTIONS.includes(rawCol) && !legacyCleaned ? '' : rawCol;
-        if (col) discoveredCollections.add(col);
-
-        const createdDate =
-          data.createdAt instanceof Timestamp
+      if (postsSnap && !postsSnap.empty) {
+        postsSnap.forEach((docSnap) => {
+          const itemId = String(docSnap.id);
+          if (LEGACY_SEED_POST_IDS.includes(itemId) || deletedPostIds.has(itemId)) {
+            return;
+          }
+          const data = docSnap.data();
+          if (data.published === false) {
+            unpublishedPostIds.add(itemId);
+            return;
+          }
+          const createdDate = data.createdAt?.toDate
             ? data.createdAt.toDate()
+            : data.createdAt
+            ? new Date(data.createdAt)
             : new Date('2026-10-30T00:00:00.000Z');
-        const updatedDate =
-          data.updatedAt instanceof Timestamp
+          const updatedDate = data.updatedAt?.toDate
             ? data.updatedAt.toDate()
+            : data.updatedAt
+            ? new Date(data.updatedAt)
             : createdDate;
+          const cat = String(data.category || '').trim();
+          const col = String(data.collection || '').trim();
+          if (cat) discoveredCategories.add(cat);
+          if (col) discoveredCollections.add(col);
+          const imgs =
+            Array.isArray(data.images) && data.images.length > 0
+              ? data.images
+              : data.coverImage
+              ? [data.coverImage]
+              : [];
 
-        const imgs =
-          Array.isArray(data.images) && data.images.length > 0
-            ? data.images
-            : data.coverImage
-            ? [data.coverImage]
-            : [];
-
-        rawPosts.push({
-          id: docSnap.id,
-          title: String(data.title || 'Untitled Story'),
-          rawSlug: String(data.slug || docSnap.id),
-          legacySlug: String(data.legacySlug || data.slug || docSnap.id),
-          excerpt: String(data.excerpt || ''),
-          content: String(data.content || ''),
-          category: cat,
-          collection: col,
-          coverImage: String(data.coverImage || imgs[0] || ''),
-          images: imgs,
-          authorEmail: String(data.authorEmail || 'chethiyabandara0001@gmail.com'),
-          published: data.published !== false,
-          createdAt: createdDate.toISOString(),
-          updatedAt: updatedDate.toISOString(),
-          createdTimeMs: createdDate.getTime(),
-          updatedTimeMs: updatedDate.getTime(),
+          rawPosts.push({
+            id: itemId,
+            title: String(data.title || 'Untitled Story'),
+            rawSlug: String(data.slug || itemId),
+            legacySlug: String(data.legacySlug || data.slug || itemId),
+            excerpt: String(data.excerpt || ''),
+            content: String(data.content || ''),
+            category: cat,
+            collection: col,
+            coverImage: String(data.coverImage || imgs[0] || ''),
+            images: imgs,
+            authorEmail: String(data.authorEmail || 'chethiyabandara0001@gmail.com'),
+            published: true,
+            createdAt: createdDate.toISOString(),
+            updatedAt: updatedDate.toISOString(),
+            createdTimeMs: createdDate.getTime(),
+            updatedTimeMs: updatedDate.getTime(),
+          });
         });
-      });
+      }
     }
   } catch (err) {
-    console.warn('Firestore fetch warning during build:', err);
+    console.warn('Firestore build-time sync skipped, using local archive snapshot:', err?.message || err);
   }
+  void legacyCleaned;
 
   // Merge existingSnapshot.posts with Firestore posts unless Firestore archive is authoritative
   if (Array.isArray(existingSnapshot.posts) && !(initialArchiveSeeded && rawPosts.length > 0)) {

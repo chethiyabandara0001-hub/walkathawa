@@ -1,12 +1,15 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    // 1. Global Safety Net: Default-deny catch-all
+    // Pillar 4.1: Global default-deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // 2. Hardened Global Helpers
+    // ===============================================================
+    // Global Hardened Primitives
+    // ===============================================================
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -15,76 +18,327 @@ service cloud.firestore {
       return request.resource.data;
     }
 
+    function existing() {
+      return resource.data;
+    }
+
     function isSignedIn() {
-      return request.auth != null;
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isPrimaryAdmin() {
+      return isSignedIn() && request.auth.token.email == 'chethiyabandara0001@gmail.com';
     }
 
     function isAdmin() {
-      return isSignedIn() && (
-        (request.auth.token.email == 'chethiyabandara0001@gmail.com' && request.auth.token.email_verified == true) ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isPrimaryAdmin() ||
+        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))) ||
+        (
+          isSignedIn() &&
+          exists(/databases/$(database)/documents/settings/admin) &&
+          request.auth.token.email in get(/databases/$(database)/documents/settings/admin).data.emails
+        );
     }
 
-    // Validate story images stored via Firebase Storage or compressed image payload
-    function isValidStoryImages(data) {
-      return data.coverImage is string &&
-        data.coverImage.size() >= 1 &&
-        data.coverImage.size() <= 750000 &&
-        data.images is list &&
-        data.images.size() >= 1 &&
-        data.images.size() <= 20 &&
-        data.images[0] is string &&
-        data.images[0].size() <= 750000;
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
-    function isValidComment(data) {
+    function isValidStringList(listVal, minSize, maxSize, itemMaxLen) {
+      return listVal is list &&
+        listVal.size() >= minSize &&
+        listVal.size() <= maxSize &&
+        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= itemMaxLen));
+    }
+
+    // ===============================================================
+    // Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
+    // ===============================================================
+    function isValidPost(data) {
+      return data.keys().hasAll([
+          'title',
+          'slug',
+          'excerpt',
+          'content',
+          'category',
+          'collection',
+          'coverImage',
+          'images',
+          'authorEmail',
+          'published',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title',
+          'slug',
+          'canonicalSlug',
+          'legacySlug',
+          'excerpt',
+          'content',
+          'category',
+          'categorySlug',
+          'collection',
+          'collectionSlug',
+          'coverImage',
+          'images',
+          'authorEmail',
+          'published',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 120 && data.slug.matches('^[a-zA-Z0-9_\\-]+$') &&
+        isValidOptionalString(data, 'canonicalSlug', 120) &&
+        (!('canonicalSlug' in data) || data.canonicalSlug.matches('^[a-zA-Z0-9_\\-]*$')) &&
+        isValidOptionalString(data, 'legacySlug', 200) &&
+        data.excerpt is string && data.excerpt.size() <= 1000 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 150000 &&
+        data.category is string && data.category.size() <= 100 &&
+        isValidOptionalString(data, 'categorySlug', 120) &&
+        data.collection is string && data.collection.size() <= 100 &&
+        isValidOptionalString(data, 'collectionSlug', 120) &&
+        data.coverImage is string && data.coverImage.size() >= 1 && data.coverImage.size() <= 750000 &&
+        isValidStringList(data.images, 1, 20, 750000) &&
+        data.authorEmail is string && data.authorEmail.size() >= 3 && data.authorEmail.size() <= 254 &&
+        data.published is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidComment(data, postId) {
       return data.keys().hasAll(['postId', 'authorName', 'content', 'createdAt']) &&
-      data.keys().hasOnly(['postId', 'authorName', 'content', 'createdAt']) &&
-      data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 && data.postId.matches('^[a-zA-Z0-9_\\-]+$') &&
-      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
-      data.content is string && data.content.size() >= 1 && data.content.size() <= 5000 &&
-      data.createdAt is timestamp;
+        data.keys().hasOnly(['postId', 'authorName', 'content', 'createdAt']) &&
+        data.postId is string &&
+        isValidId(data.postId) &&
+        data.postId == postId &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 5000 &&
+        data.createdAt is timestamp;
     }
 
-    // Connection health check endpoint (read-only)
-    match /test/{docId} {
-      allow get: if isValidId(docId);
-      allow list, write: if false;
+    function isValidTaxonomy(data) {
+      return data.keys().hasAll([
+          'categories',
+          'collections',
+          'deletedPostIds',
+          'initialArchiveSeeded',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'categories',
+          'collections',
+          'deletedPostIds',
+          'initialArchiveSeeded',
+          'updatedAt'
+        ]) &&
+        isValidStringList(data.categories, 0, 200, 100) &&
+        isValidStringList(data.collections, 0, 200, 100) &&
+        isValidStringList(data.deletedPostIds, 0, 1000, 128) &&
+        data.initialArchiveSeeded is bool &&
+        data.updatedAt is timestamp;
     }
 
-    // Site settings state (taxonomy categories/collections & admin configuration)
-    match /settings/{settingId} {
-      allow read: if true;
-      allow write: if isAdmin() && isValidId(settingId);
+    function isValidSeoSettings(data) {
+      return data.keys().hasAll(['keywords', 'updatedAt']) &&
+        data.keys().hasOnly(['keywords', 'updatedAt', 'updatedBy']) &&
+        isValidStringList(data.keywords, 0, 60, 100) &&
+        isValidOptionalString(data, 'updatedBy', 254) &&
+        data.updatedAt is timestamp;
     }
 
-    // Admins directory
-    match /admins/{adminUid} {
-      allow get: if isValidId(adminUid) && isSignedIn() && (request.auth.uid == adminUid || isAdmin());
-      allow write: if isAdmin() && isValidId(adminUid);
-      allow list: if false;
+    function isValidAdminSettings(data) {
+      return data.keys().hasAll(['emails', 'updatedAt']) &&
+        data.keys().hasOnly(['emails', 'updatedAt']) &&
+        isValidStringList(data.emails, 1, 20, 254) &&
+        data.updatedAt is timestamp;
     }
 
-    // Public Story Posts Collection (public read, admin CRUD with Firebase Storage / Firestore images)
+    function isValidAdminRecord(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == adminUid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection: /posts/{postId}
+    // ===============================================================
     match /posts/{postId} {
-      allow read: if true;
-      allow create, update: if isAdmin() && isValidId(postId) && isValidStoryImages(incoming());
-      allow delete: if isAdmin() && isValidId(postId);
+      allow get: if isValidId(postId) && (existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
 
-      // Public Post Comments Subcollection
+      allow create: if isSignedIn() &&
+        isValidId(postId) &&
+        isValidPost(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isValidPost(incoming()) &&
+        isSignedIn() &&
+        isValidId(postId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'slug',
+            'canonicalSlug',
+            'legacySlug',
+            'excerpt',
+            'content',
+            'category',
+            'categorySlug',
+            'collection',
+            'collectionSlug',
+            'coverImage',
+            'images',
+            'authorEmail',
+            'published',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isSignedIn() && isValidId(postId) && isAdmin();
+
+      // =============================================================
+      // Subcollection: /posts/{postId}/comments/{commentId}
+      // =============================================================
       match /comments/{commentId} {
-        allow read: if true;
+        allow get: if isValidId(postId) && isValidId(commentId) && existing().postId == postId;
+        allow list: if existing().postId == postId;
 
         allow create: if isValidId(postId) &&
           isValidId(commentId) &&
-          isValidComment(incoming()) &&
-          incoming().postId == postId &&
-          incoming().createdAt == request.time;
+          isValidComment(incoming(), postId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/posts/$(postId)) &&
+          (
+            get(/databases/$(database)/documents/posts/$(postId)).data.published == true ||
+            isAdmin()
+          );
 
         allow update: if false;
-        allow delete: if isAdmin() && isValidId(postId) && isValidId(commentId);
+        allow delete: if isSignedIn() && isValidId(postId) && isValidId(commentId) && isAdmin();
       }
+    }
+
+    // ===============================================================
+    // Public Configuration Documents: /settings/taxonomy & /settings/seo
+    // ===============================================================
+    match /settings/taxonomy {
+      allow get: if true;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidTaxonomy(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isValidTaxonomy(incoming()) &&
+        isSignedIn() &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'categories',
+            'collections',
+            'deletedPostIds',
+            'initialArchiveSeeded',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+    }
+
+    match /settings/seo {
+      allow get: if true;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidSeoSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isValidSeoSettings(incoming()) &&
+        isSignedIn() &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'keywords',
+            'updatedAt',
+            'updatedBy'
+          ])
+        );
+
+      allow delete: if false;
+    }
+
+    // ===============================================================
+    // PII-Isolated Admin Config: /settings/admin
+    // ===============================================================
+    match /settings/admin {
+      allow get: if isSignedIn() && isAdmin();
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidAdminSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isValidAdminSettings(incoming()) &&
+        isSignedIn() &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'emails',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+    }
+
+    // ===============================================================
+    // UID-Keyed Admin RBAC Registry: /admins/{adminUid}
+    // ===============================================================
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(adminUid) &&
+        isValidAdminRecord(incoming(), adminUid) &&
+        incoming().createdAt == request.time &&
+        isPrimaryAdmin();
+
+      allow update: if isValidAdminRecord(incoming(), adminUid) &&
+        isSignedIn() &&
+        isValidId(adminUid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isPrimaryAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email'])
+        );
+
+      allow delete: if isSignedIn() && isValidId(adminUid) && isPrimaryAdmin();
+    }
+
+    // ===============================================================
+    // Connection Health Probe: /test/connection
+    // ===============================================================
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
     }
   }
 }

@@ -467,36 +467,77 @@ async function fetchLiveFirestoreSitemap(env, fetchFn) {
   const timer = setTimeout(() => controller.abort(), 3000);
 
   try {
-    const [postsResp, taxResp] = await Promise.all([
-      fetchFn(`${fb.base}/posts?pageSize=300&${maskParams}&${fb.keyParam}`, {
+    const queryBody = JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'posts' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'published' },
+            op: 'EQUAL',
+            value: { booleanValue: true },
+          },
+        },
+        select: {
+          fields: [
+            { fieldPath: 'slug' },
+            { fieldPath: 'title' },
+            { fieldPath: 'category' },
+            { fieldPath: 'collection' },
+            { fieldPath: 'published' },
+            { fieldPath: 'createdAt' },
+            { fieldPath: 'updatedAt' },
+          ],
+        },
+        limit: 2000,
+      },
+    });
+
+    const [runQueryResp, taxResp] = await Promise.all([
+      fetchFn(`${fb.base}:runQuery?${fb.keyParam}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: queryBody,
         signal: controller.signal,
-      }),
+      }).catch(() => null),
       fetchFn(`${fb.base}/settings/taxonomy?${fb.keyParam}`, {
         signal: controller.signal,
       }).catch(() => null),
     ]);
 
-    if (!postsResp || !postsResp.ok) return null;
-
     const allDocs = [];
-    let pageJson = await postsResp.json();
-    if (Array.isArray(pageJson.documents)) {
-      allDocs.push(...pageJson.documents);
-    }
-
-    let pageLoops = 0;
-    while (pageJson.nextPageToken && pageLoops < 10) {
-      pageLoops++;
-      const nextResp = await fetchFn(
-        `${fb.base}/posts?pageSize=300&pageToken=${encodeURIComponent(
-          pageJson.nextPageToken
-        )}&${maskParams}&${fb.keyParam}`,
+    if (runQueryResp && runQueryResp.ok) {
+      const rows = await runQueryResp.json();
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          if (row?.document) allDocs.push(row.document);
+        }
+      }
+    } else {
+      const postsResp = await fetchFn(
+        `${fb.base}/posts?pageSize=300&${maskParams}&${fb.keyParam}`,
         { signal: controller.signal }
       );
-      if (!nextResp.ok) break;
-      pageJson = await nextResp.json();
+      if (!postsResp || !postsResp.ok) return null;
+
+      let pageJson = await postsResp.json();
       if (Array.isArray(pageJson.documents)) {
         allDocs.push(...pageJson.documents);
+      }
+
+      let pageLoops = 0;
+      while (pageJson.nextPageToken && pageLoops < 10) {
+        pageLoops++;
+        const nextResp = await fetchFn(
+          `${fb.base}/posts?pageSize=300&pageToken=${encodeURIComponent(
+            pageJson.nextPageToken
+          )}&${maskParams}&${fb.keyParam}`,
+          { signal: controller.signal }
+        );
+        if (!nextResp.ok) break;
+        pageJson = await nextResp.json();
+        if (Array.isArray(pageJson.documents)) {
+          allDocs.push(...pageJson.documents);
+        }
       }
     }
 
@@ -600,7 +641,7 @@ async function fetchDynamicFirestorePostBySlug(slug, env, fetchFn) {
     if (directResp && directResp.ok) {
       docObj = await directResp.json();
     } else {
-      // 2. Fallback to structured query where slug == :slug
+      // 2. Fallback to structured query where slug == :slug AND published == true
       const queryResp = await fetchFn(`${fb.base}:runQuery?${fb.keyParam}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -609,10 +650,24 @@ async function fetchDynamicFirestorePostBySlug(slug, env, fetchFn) {
           structuredQuery: {
             from: [{ collectionId: 'posts' }],
             where: {
-              fieldFilter: {
-                field: { fieldPath: 'slug' },
-                op: 'EQUAL',
-                value: { stringValue: slug },
+              compositeFilter: {
+                op: 'AND',
+                filters: [
+                  {
+                    fieldFilter: {
+                      field: { fieldPath: 'slug' },
+                      op: 'EQUAL',
+                      value: { stringValue: slug },
+                    },
+                  },
+                  {
+                    fieldFilter: {
+                      field: { fieldPath: 'published' },
+                      op: 'EQUAL',
+                      value: { booleanValue: true },
+                    },
+                  },
+                ],
               },
             },
             limit: 1,

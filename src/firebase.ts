@@ -1,43 +1,17 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import {
-  getFirestore,
-  doc,
-  getDocFromServer,
-  setLogLevel,
-} from 'firebase/firestore';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
-import appletFirebaseConfig from '../firebase-applet-config.json';
-
-setLogLevel('silent');
-
-export const firebaseConfig = {
-  apiKey: appletFirebaseConfig.apiKey || 'AIzaSyC52g5zyvwkpuqYuP2SlW9yqU50KXxm3DE',
-  authDomain:
-    appletFirebaseConfig.authDomain || 'advance-sandbox-gmzf6.firebaseapp.com',
-  projectId: appletFirebaseConfig.projectId || 'advance-sandbox-gmzf6',
-  storageBucket:
-    appletFirebaseConfig.storageBucket ||
-    'advance-sandbox-gmzf6.firebasestorage.app',
-  messagingSenderId: appletFirebaseConfig.messagingSenderId || '448261670736',
-  appId:
-    appletFirebaseConfig.appId ||
-    '1:448261670736:web:b9c2a2ffea58dfe8ce0e55',
-  firestoreDatabaseId: appletFirebaseConfig.firestoreDatabaseId || '(default)',
-};
+import firebaseConfig from '../firebase-applet-config.json';
 
 export const app = initializeApp(firebaseConfig);
-export const db =
-  firebaseConfig.firestoreDatabaseId &&
-  firebaseConfig.firestoreDatabaseId !== '(default)'
-    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-    : getFirestore(app);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({
-  prompt: 'select_account',
-});
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export { firebaseConfig };
 
 export enum OperationType {
   CREATE = 'create',
@@ -63,6 +37,29 @@ export interface FirestoreErrorInfo {
       email?: string | null;
     }[];
   };
+}
+
+export function isQuotaExceededError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    msg.includes('Quota exceeded') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('resource-exhausted')
+  );
+}
+
+export function getQuotaExceededHelpMessage(error: unknown): string | null {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  if (!isQuotaExceededError(error)) return null;
+  if (
+    msg.includes(
+      "Quota exceeded for quota metric 'Free daily read units per project (free tier database)'"
+    )
+  ) {
+    const upgradeUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+    return `Firestore daily free-tier read quota exceeded. It resets tomorrow, or you can upgrade here: ${upgradeUrl}`;
+  }
+  return 'Firestore quota exceeded. Daily limits reset tomorrow (see Firebase Enterprise Spark plan limits at https://firebase.google.com/pricing#cloud-firestore).';
 }
 
 export function handleFirestoreError(
@@ -91,46 +88,18 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-let firestoreCheckPromise: Promise<boolean> | null = null;
-
-export function checkFirestoreDatabaseExists(forceRefresh = false): Promise<boolean> {
-  if (typeof window === 'undefined') {
-    return Promise.resolve(false);
-  }
-  if (!firestoreCheckPromise || forceRefresh) {
-    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
-    const probeUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      firebaseConfig.projectId
-    )}/databases/${encodeURIComponent(dbId)}/documents/test/connection?key=${encodeURIComponent(
-      firebaseConfig.apiKey
-    )}`;
-    firestoreCheckPromise = fetch(probeUrl)
-      .then(async (resp) => {
-        if (resp.status === 404) {
-          const text = await resp.text().catch(() => '');
-          if (text.includes('does not exist for project')) {
-            return false;
-          }
-        }
-        return true;
-      })
-      .catch(() => false);
-  }
-  return firestoreCheckPromise;
-}
-
 async function testConnection() {
+  if (typeof window === 'undefined') return;
   try {
-    const dbExists = await checkFirestoreDatabaseExists();
-    if (!dbExists) {
-      return;
-    }
     await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch {
-    // Ignore transient offline or permission errors on test/connection probe
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes('the client is offline')
+    ) {
+      console.error('Please check your Firebase configuration.');
+    }
   }
 }
 
-if (typeof window !== 'undefined') {
-  testConnection();
-}
+void testConnection();

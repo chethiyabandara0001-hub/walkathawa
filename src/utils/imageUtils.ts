@@ -1,9 +1,8 @@
 import {
+  deleteObject,
+  getDownloadURL,
   ref,
   uploadBytes,
-  uploadString,
-  getDownloadURL,
-  deleteObject,
 } from 'firebase/storage';
 import { firebaseConfig, storage } from '../firebase';
 
@@ -42,7 +41,7 @@ function dataUrlToBlob(dataUrl: string): { blob: Blob; contentType: string } {
 
 /**
  * Optimizes an image file on the client (compressed WebP up to 1280x960) for
- * Firebase Storage (`advance-sandbox-gmzf6.firebasestorage.app`) and Firestore.
+ * Cloudflare R2 or Firebase Storage.
  */
 export async function optimizeImageForR2(
   file: File,
@@ -99,9 +98,8 @@ export function isFirebaseStoredUrl(url: string): boolean {
     trimmed.includes('.r2.dev/') ||
     trimmed.includes('/api/r2?key=') ||
     trimmed.includes('cdn.walkathawa.com/') ||
-    trimmed.includes('firebasestorage.googleapis.com') ||
-    trimmed.includes('firebasestorage.app') ||
-    trimmed.includes(firebaseConfig.storageBucket)
+    trimmed.includes(`firebasestorage.googleapis.com/v0/b/${firebaseConfig.storageBucket}`) ||
+    trimmed.includes(`storage.googleapis.com/${firebaseConfig.storageBucket}`)
   );
 }
 
@@ -110,9 +108,8 @@ export function isR2StoredUrl(url: string): boolean {
 }
 
 /**
- * Uploads an image file to Cloudflare R2 (`/api/r2`) when active, with fallback
- * to Firebase Storage (`advance-sandbox-gmzf6.firebasestorage.app/posts/...`)
- * or compressed WebP data URL.
+ * Uploads an image file to Cloudflare R2 (`/api/r2`) when active, falling back
+ * to Firebase Storage for the newly provisioned project, then a compressed WebP data URL.
  */
 export async function uploadImageFileToR2(file: File): Promise<string> {
   const { dataUrl, contentType } = await optimizeImageForR2(file);
@@ -140,31 +137,27 @@ export async function uploadImageFileToR2(file: File): Promise<string> {
       }
     }
   } catch {
-    // R2 endpoint unavailable locally; proceed to Firebase Storage
+    // R2 endpoint unavailable; fall through to Firebase Storage
   }
 
-  // 2. Fallback to Firebase Storage
-  const objectPath = `posts/${Date.now()}-${Math.random()
-    .toString(36)
-    .slice(2, 8)}-${safeFileName}`;
-
+  // 2. Try Firebase Storage
   try {
-    const storageRef = ref(storage, objectPath);
     const { blob } = dataUrlToBlob(dataUrl);
-    await uploadBytes(storageRef, blob, {
-      contentType,
-      cacheControl: 'public, max-age=31536000, immutable',
-    });
-    return await getDownloadURL(storageRef);
+    const storagePath = `stories/${Date.now()}-${safeFileName}`;
+    const storageRef = ref(storage, storagePath);
+    await uploadBytes(storageRef, blob, { contentType });
+    const downloadUrl = await getDownloadURL(storageRef);
+    return ensureHttpsUrl(downloadUrl);
   } catch {
-    // 3. Fallback to optimized compressed image data URL stored directly in Firestore
-    return dataUrl;
+    // Fallback to optimized WebP data URL if Storage bucket rules are not enabled
   }
+
+  return dataUrl;
 }
 
 /**
  * Transfers an external image URL or base64 data URL into Cloudflare R2 (`/api/r2`)
- * when active, or into Firebase Storage (`advance-sandbox-gmzf6.firebasestorage.app`).
+ * or Firebase Storage when active, or returns the clean HTTPS / data URL.
  */
 export async function transferImageToR2(
   sourceOrDataUrl: string,
@@ -198,38 +191,23 @@ export async function transferImageToR2(
       }
     }
   } catch {
-    // Fall through to Firebase Storage / client fetch
+    // Fall through
   }
 
-  const objectPath = `posts/${Date.now()}-${Math.random()
-    .toString(36)
-    .slice(2, 8)}-${safeName}`;
-
+  // 2. If base64 data URL, attempt Firebase Storage upload
   if (clean.startsWith('data:')) {
     try {
-      const storageRef = ref(storage, objectPath);
-      await uploadString(storageRef, clean, 'data_url');
-      return await getDownloadURL(storageRef);
+      const { blob, contentType } = dataUrlToBlob(clean);
+      const storageRef = ref(storage, `stories/${Date.now()}-${safeName}`);
+      await uploadBytes(storageRef, blob, { contentType });
+      return ensureHttpsUrl(await getDownloadURL(storageRef));
     } catch {
       return clean;
     }
   }
 
   if (/^https?:\/\//i.test(clean)) {
-    const httpsUrl = ensureHttpsUrl(clean);
-    try {
-      const resp = await fetch(httpsUrl);
-      if (resp.ok) {
-        const blob = await resp.blob();
-        const fileObj = new File([blob], safeName, {
-          type: blob.type || 'image/jpeg',
-        });
-        return await uploadImageFileToR2(fileObj);
-      }
-    } catch {
-      // If remote host blocks CORS fetch, store the clean HTTPS image URL directly in Firestore
-    }
-    return httpsUrl;
+    return ensureHttpsUrl(clean);
   }
 
   return clean;
@@ -256,12 +234,13 @@ export async function deleteImageFromR2(imageUrl: string): Promise<void> {
   }
 
   if (
-    imageUrl.includes('firebasestorage.googleapis.com') ||
-    imageUrl.includes(firebaseConfig.storageBucket)
+    imageUrl.includes(
+      `firebasestorage.googleapis.com/v0/b/${firebaseConfig.storageBucket}`
+    )
   ) {
     try {
-      const storageRef = ref(storage, imageUrl);
-      await deleteObject(storageRef);
+      const targetRef = ref(storage, imageUrl);
+      await deleteObject(targetRef);
     } catch (err) {
       console.warn('Non-fatal warning deleting Firebase Storage object:', err);
     }
@@ -293,11 +272,11 @@ export async function checkR2Status(): Promise<{
     // ignore fetch error
   }
   return {
-    configured: false,
-    bucket: firebaseConfig.storageBucket,
+    configured: Boolean(firebaseConfig.storageBucket),
+    bucket: firebaseConfig.storageBucket || null,
     publicUrl: null,
     projectId: firebaseConfig.projectId,
-    hasPublicUrl: true,
+    hasPublicUrl: false,
   };
 }
 

@@ -19,6 +19,7 @@ export interface StoryPost {
   id: string;
   title: string;
   slug: string;
+  canonicalSlug?: string;
   legacySlug?: string;
   excerpt: string;
   content: string;

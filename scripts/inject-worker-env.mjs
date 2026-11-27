@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const srcWorkerPath = path.resolve(__dirname, '../public/_worker.js');
 const distWorkerPath = path.resolve(__dirname, '../dist/_worker.js');
 const redirectsFilePath = path.resolve(__dirname, '../public/_redirects');
 const firebaseConfigPath = path.resolve(__dirname, '../firebase-applet-config.json');
@@ -10,7 +11,7 @@ const prerenderedDataPath = path.resolve(__dirname, '../src/data/prerenderedData
 
 async function run() {
   try {
-    let workerCode = await fs.readFile(distWorkerPath, 'utf8');
+    let workerCode = await fs.readFile(srcWorkerPath, 'utf8');
 
     // 1. Parse 301 redirect rules from public/_redirects and inject into dist/_worker.js
     try {
@@ -71,6 +72,7 @@ async function run() {
               .map((p) => ({
                 id: String(p.id || ''),
                 slug: String(p.slug || ''),
+                ...(p.canonicalSlug ? { canonicalSlug: String(p.canonicalSlug) } : {}),
                 category: String(p.category || ''),
                 collection: String(p.collection || ''),
                 published: true,

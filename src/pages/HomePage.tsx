@@ -55,9 +55,12 @@ export function HomePage() {
   const requestedPage =
     Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
 
-  // Posts are sorted newest-first in AppContext
+  // Posts are sorted newest-first in AppContext; exclude non-canonical duplicate aliases from archive grids
   const filteredPosts = useMemo(() => {
     return posts.filter((post) => {
+      if (post.canonicalSlug && post.canonicalSlug !== post.slug) {
+        return false;
+      }
       if (
         activeCategory &&
         post.category.toLowerCase() !== activeCategory.toLowerCase()

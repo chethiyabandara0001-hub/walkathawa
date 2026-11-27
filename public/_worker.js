@@ -420,6 +420,7 @@ function buildSitemapXmlFromDataset({ posts = [], categories = [], collections =
   }
 
   for (const post of publishedPosts) {
+    if (post.canonicalSlug && post.canonicalSlug !== post.slug) continue;
     const loc = `${SITE_ORIGIN}/posts/${post.slug}`;
     if (seenLocs.has(loc)) continue;
     seenLocs.add(loc);
@@ -1495,7 +1496,44 @@ function resolveCanonicalPath(rawPathname) {
     }
   }
 
+  // 4. Lowercase ASCII page routes (e.g. /Posts/Janu-Akka -> /posts/janu-akka) while preserving static assets
+  if (
+    !cleanPathname.startsWith('/assets/') &&
+    !cleanPathname.startsWith('/api/') &&
+    !cleanPathname.startsWith('/fonts/') &&
+    !/\.[a-z0-9]{2,8}$/i.test(cleanPathname) &&
+    /[A-Z]/.test(cleanPathname)
+  ) {
+    const lowerPath = cleanPathname.toLowerCase();
+    return LEGACY_REDIRECTS[lowerPath] || lowerPath;
+  }
+
   return cleanPathname;
+}
+
+function getMaxPagesForArchivePath(cleanPathname) {
+  const allPosts = (STATIC_ARCHIVE_INDEX.posts || []).filter(
+    (p) => p.published !== false && (!p.canonicalSlug || p.canonicalSlug === p.slug)
+  );
+  const perPage = 30;
+  if (cleanPathname === '/' || cleanPathname === '/posts') {
+    return Math.max(1, Math.ceil(allPosts.length / perPage));
+  }
+  if (cleanPathname.startsWith('/categories/')) {
+    const slug = cleanPathname.slice('/categories/'.length);
+    const count = allPosts.filter(
+      (p) => (p.categorySlug || getTaxonomySlug(p.category)) === slug
+    ).length;
+    return Math.max(1, Math.ceil(count / perPage));
+  }
+  if (cleanPathname.startsWith('/collections/')) {
+    const slug = cleanPathname.slice('/collections/'.length);
+    const count = allPosts.filter(
+      (p) => (p.collectionSlug || getTaxonomySlug(p.collection)) === slug
+    ).length;
+    return Math.max(1, Math.ceil(count / perPage));
+  }
+  return 1;
 }
 
 function buildCanonicalSearchParams(url, cleanPathname) {
@@ -1514,19 +1552,36 @@ function buildCanonicalSearchParams(url, cleanPathname) {
     }
   }
 
-  // Strip ?page=1 or non-numeric/invalid page params so /?page=1 redirects 301 to /
+  const isArchiveListingRoute =
+    cleanPathname === '/' ||
+    cleanPathname === '/posts' ||
+    cleanPathname.startsWith('/categories/') ||
+    cleanPathname.startsWith('/collections/');
+
+  // Strip ?page=1, non-numeric, or out-of-range page params so they 301-redirect to canonical page 1
   if (sp.has('page')) {
     const rawPage = (sp.get('page') || '').trim();
     const parsedPage = Number.parseInt(rawPage, 10);
-    if (!/^\d+$/.test(rawPage) || !Number.isFinite(parsedPage) || parsedPage <= 1) {
+    const maxPages = isArchiveListingRoute
+      ? getMaxPagesForArchivePath(cleanPathname)
+      : 1;
+    if (
+      !isArchiveListingRoute ||
+      !/^\d+$/.test(rawPage) ||
+      !Number.isFinite(parsedPage) ||
+      parsedPage <= 1 ||
+      parsedPage > maxPages
+    ) {
       sp.delete('page');
       changed = true;
     }
   }
 
-  // Strip all query params on story detail or static legal pages
+  // Strip all query params on story detail, directory index, or static legal pages
   if (
     cleanPathname.startsWith('/posts/') ||
+    cleanPathname === '/categories' ||
+    cleanPathname === '/collections' ||
     cleanPathname === '/about' ||
     cleanPathname === '/contact' ||
     cleanPathname === '/privacy-policy' ||
@@ -1701,7 +1756,9 @@ export default {
         return Response.redirect(searchDest, 301);
       }
 
-      // 4a. Single-hop 301 canonicalization for trailing slashes, .html suffixes, & legacy redirects
+      // 4a. Single-hop 301 canonicalization for HTTP->HTTPS, trailing slashes, .html suffixes, capitalization & legacy redirects
+      const isPlainHttpOnPrimary =
+        hostname === CANONICAL_HOST && url.protocol === 'http:';
       const hasTrailingSlash = pathname.length > 1 && pathname.endsWith('/');
       const cleanPathname =
         pathname === '/' ? '/' : pathname.replace(/\/+$/, '') || '/';
@@ -1709,11 +1766,17 @@ export default {
       const cleanSearch = buildCanonicalSearchParams(url, resolvedPath);
 
       if (
+        isPlainHttpOnPrimary ||
         hasTrailingSlash ||
         resolvedPath !== cleanPathname ||
         cleanSearch !== url.search
       ) {
-        const destUrl = new URL(`${resolvedPath}${cleanSearch}`, url.origin).toString();
+        const baseOrigin =
+          hostname === CANONICAL_HOST ? SITE_ORIGIN : url.origin;
+        const destUrl = new URL(
+          `${resolvedPath}${cleanSearch}`,
+          baseOrigin
+        ).toString();
         return Response.redirect(destUrl, 301);
       }
 
@@ -1858,6 +1921,43 @@ export default {
 
         // Direct flat-file lookup for extensionless routes (/posts -> /posts.html, /posts/janu-akka -> /posts/janu-akka.html)
         if (!hasFileExtension) {
+          const pageNum = Number.parseInt(url.searchParams.get('page') || '', 10);
+          const isPaginatedArchive =
+            Number.isFinite(pageNum) &&
+            pageNum > 1 &&
+            (cleanPathname === '/' ||
+              cleanPathname === '/posts' ||
+              cleanPathname.startsWith('/categories/') ||
+              cleanPathname.startsWith('/collections/'));
+
+          // Serve dedicated prerendered paginated HTML file (dist/__page/index-2.html, dist/__page/posts-2.html)
+          // so Googlebot receives complete server-rendered HTML with stories 31-60 (Page 2) and 61-76 (Page 3)
+          if (isPaginatedArchive) {
+            const paginatedAssetPath =
+              cleanPathname === '/'
+                ? `/__page/index-${pageNum}.html`
+                : cleanPathname === '/posts'
+                ? `/__page/posts-${pageNum}.html`
+                : cleanPathname.startsWith('/categories/')
+                ? `/__page/categories-${cleanPathname.slice('/categories/'.length)}-${pageNum}.html`
+                : `/__page/collections-${cleanPathname.slice('/collections/'.length)}-${pageNum}.html`;
+
+            const paginatedResp = await env.ASSETS.fetch(
+              new Request(new URL(paginatedAssetPath, url.origin).toString())
+            );
+            if (paginatedResp && paginatedResp.status === 200) {
+              const pageHeaders = new Headers(paginatedResp.headers);
+              pageHeaders.set('Content-Type', 'text/html; charset=utf-8');
+              return new Response(
+                method === 'HEAD' ? null : paginatedResp.body,
+                {
+                  status: 200,
+                  headers: pageHeaders,
+                }
+              );
+            }
+          }
+
           const targetAssetPath =
             cleanPathname === '/' ? '/index.html' : `${cleanPathname}.html`;
           const htmlResp = await env.ASSETS.fetch(
@@ -1869,14 +1969,6 @@ export default {
             if (cleanPathname === '/search') {
               headers.set('X-Robots-Tag', 'noindex, follow');
             }
-            const pageNum = Number.parseInt(url.searchParams.get('page') || '', 10);
-            const isPaginatedArchive =
-              Number.isFinite(pageNum) &&
-              pageNum > 1 &&
-              (cleanPathname === '/' ||
-                cleanPathname === '/posts' ||
-                cleanPathname.startsWith('/categories/') ||
-                cleanPathname.startsWith('/collections/'));
 
             if (isPaginatedArchive && method !== 'HEAD') {
               const baseCanonical = `${SITE_ORIGIN}${cleanPathname}`;

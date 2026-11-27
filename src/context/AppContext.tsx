@@ -101,6 +101,7 @@ interface RawPrerenderedPost {
   id: string;
   title: string;
   slug?: string;
+  canonicalSlug?: string;
   legacySlug?: string;
   excerpt?: string;
   content?: string;
@@ -160,6 +161,7 @@ function hydratePrerenderedPosts(rawPosts: RawPrerenderedPost[]): StoryPost[] {
       id: String(item.id),
       title: String(item.title || 'Untitled Story'),
       slug: computedSlug,
+      canonicalSlug: item.canonicalSlug ? String(item.canonicalSlug) : undefined,
       legacySlug: String(item.legacySlug || item.slug || item.id),
       excerpt: String(item.excerpt || ''),
       content: String(item.content || ''),

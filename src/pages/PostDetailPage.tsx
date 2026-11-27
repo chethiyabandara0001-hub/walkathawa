@@ -32,10 +32,6 @@ import {
 } from '../firebase';
 import { useApp } from '../context/AppContext';
 import { StoryCard } from '../components/StoryCard';
-import {
-  StoryInlineBanner320x50,
-  getInlineBannerMap,
-} from '../components/AdBanners';
 import { NotFoundPage } from './NotFoundPage';
 import { StoryComment, VALIDATION_LIMITS } from '../types';
 import {
@@ -133,39 +129,83 @@ export function PostDetailPage() {
     };
   }, [post?.id]);
 
-  // Compute Related Stories (same category first, 6 items)
+  // Compute Related Stories using circular ring rotation around the current story
+  // so every published story in the archive receives incoming contextual links
   const relatedStories = useMemo(() => {
     if (!post) return [];
-    const others = posts.filter((p) => p.id !== post.id);
-    const sameCategory = others.filter(
-      (p) =>
-        post.category &&
-        p.category.toLowerCase() === post.category.toLowerCase()
+    const canonicalPool = posts.filter(
+      (p) => !p.canonicalSlug || p.canonicalSlug === p.slug
     );
-    const sameCollection = others.filter(
-      (p) =>
-        !sameCategory.some((m) => m.id === p.id) &&
-        post.collection &&
-        p.collection.toLowerCase() === post.collection.toLowerCase()
-    );
-    const remaining = others.filter(
-      (p) =>
-        !sameCategory.some((m) => m.id === p.id) &&
-        !sameCollection.some((m) => m.id === p.id)
-    );
-    return [...sameCategory, ...sameCollection, ...remaining].slice(0, 6);
+
+    const rotateFromPost = (list: typeof posts) => {
+      if (list.length === 0) return [];
+      const currentKey = post.canonicalSlug || post.slug;
+      const idx = list.findIndex(
+        (p) => p.id === post.id || p.slug === currentKey
+      );
+      const start = idx >= 0 ? (idx + 1) % list.length : 0;
+      const rotated = [...list.slice(start), ...list.slice(0, start)];
+      return rotated.filter(
+        (p) => p.id !== post.id && p.slug !== currentKey
+      );
+    };
+
+    const colMatches = post.collection
+      ? canonicalPool.filter(
+          (p) =>
+            p.collection &&
+            p.collection.toLowerCase() === post.collection.toLowerCase()
+        )
+      : [];
+    const catMatches = post.category
+      ? canonicalPool.filter(
+          (p) =>
+            p.category &&
+            p.category.toLowerCase() === post.category.toLowerCase()
+        )
+      : [];
+
+    const colRotated = rotateFromPost(colMatches);
+    const catRotated = rotateFromPost(catMatches);
+    const globalRotated = rotateFromPost(canonicalPool);
+
+    const picked: typeof posts = [];
+    const seen = new Set<string>();
+    const addUnique = (items: typeof posts, limit = 6) => {
+      let added = 0;
+      for (const item of items) {
+        if (picked.length >= 6 || added >= limit) break;
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          picked.push(item);
+          added++;
+        }
+      }
+    };
+
+    // Include up to 2 adjacent episodes from the same collection, then next stories in the same category ring, then global ring
+    addUnique(colRotated, 2);
+    addUnique(catRotated, 6);
+    addUnique(colRotated, 6);
+    addUnique(globalRotated, 6);
+
+    return picked.slice(0, 6);
   }, [post, posts]);
 
-  // Compute Previous / Next within the post's collection (or fallback to adjacent stories)
+  // Compute Previous / Next within the post's collection (or fallback to category/archive if 1-part collection)
   const { prevInSeries, nextInSeries } = useMemo(() => {
     if (!post) return { prevInSeries: undefined, nextInSeries: undefined };
-    const pool = post.collection
-      ? sourceList.filter(
+    const canonicalSource = sourceList.filter(
+      (p) => !p.canonicalSlug || p.canonicalSlug === p.slug || p.id === post.id
+    );
+    const colPool = post.collection
+      ? canonicalSource.filter(
           (p) => p.collection.toLowerCase() === post.collection.toLowerCase()
         )
-      : sourceList;
-    // Sort chronological (oldest to newest) for episode progression within a collection
-    const ordered = post.collection
+      : [];
+    const useColPool = colPool.length > 1;
+    const pool = useColPool ? colPool : canonicalSource;
+    const ordered = useColPool
       ? [...pool].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
       : pool;
     const idx = ordered.findIndex((p) => p.id === post.id);
@@ -194,7 +234,9 @@ export function PostDetailPage() {
       ? post.collectionSlug || getTaxonomySlug(post.collection)
       : '';
 
-  const canonicalPath = post ? `/posts/${post.slug}` : `/posts/${decodedId}`;
+  const canonicalPath = post
+    ? `/posts/${post.canonicalSlug || post.slug}`
+    : `/posts/${decodedId}`;
   const seoTitle = post
     ? `${post.title} | Wal Kathawa`
     : 'Page Not Found (404) | Wal Kathawa';
@@ -552,52 +594,33 @@ export function PostDetailPage() {
         </h2>
 
         <div className="font-editorial text-base sm:text-lg leading-relaxed text-slate-800 dark:text-slate-200 space-y-6 max-w-[70ch]">
-          {(() => {
-            const inlineBannerMap = getInlineBannerMap(paragraphs.length, 3);
+          {paragraphs.map((para, index) => {
+            if (para.startsWith('## ')) {
+              return (
+                <h2
+                  key={index}
+                  className="text-xl sm:text-2xl font-bold text-slate-950 dark:text-white pt-4"
+                >
+                  {para.replace(/^##\s+/, '')}
+                </h2>
+              );
+            }
+            if (para.startsWith('### ')) {
+              return (
+                <h3
+                  key={index}
+                  className="text-lg sm:text-xl font-semibold text-slate-900 dark:text-slate-100 pt-2"
+                >
+                  {para.replace(/^###\s+/, '')}
+                </h3>
+              );
+            }
             return (
-              <>
-                {paragraphs.map((para, index) => {
-                  const bannersAfter = inlineBannerMap.get(index) || [];
-                  let block: React.ReactNode;
-                  if (para.startsWith('## ')) {
-                    block = (
-                      <h2 className="text-xl sm:text-2xl font-bold text-slate-950 dark:text-white pt-4">
-                        {para.replace(/^##\s+/, '')}
-                      </h2>
-                    );
-                  } else if (para.startsWith('### ')) {
-                    block = (
-                      <h3 className="text-lg sm:text-xl font-semibold text-slate-900 dark:text-slate-100 pt-2">
-                        {para.replace(/^###\s+/, '')}
-                      </h3>
-                    );
-                  } else {
-                    block = <p className="whitespace-pre-line">{para}</p>;
-                  }
-
-                  return (
-                    <React.Fragment key={index}>
-                      {block}
-                      {bannersAfter.map((slot) => (
-                        <StoryInlineBanner320x50
-                          key={`${post.slug}-inline-ad-${slot}`}
-                          slot={slot}
-                          storyKey={post.slug}
-                        />
-                      ))}
-                    </React.Fragment>
-                  );
-                })}
-                {paragraphs.length === 0 && (
-                  <>
-                    <StoryInlineBanner320x50 slot={1} storyKey={post.slug} />
-                    <StoryInlineBanner320x50 slot={2} storyKey={post.slug} />
-                    <StoryInlineBanner320x50 slot={3} storyKey={post.slug} />
-                  </>
-                )}
-              </>
+              <p key={index} className="whitespace-pre-line">
+                {para}
+              </p>
             );
-          })()}
+          })}
         </div>
 
         {allImages.length > 1 && (

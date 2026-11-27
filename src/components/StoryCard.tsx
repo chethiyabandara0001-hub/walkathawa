@@ -31,7 +31,7 @@ export function StoryCard({
   const collectionSlug = post.collection
     ? post.collectionSlug || getTaxonomySlug(post.collection)
     : '';
-  const postPath = `/posts/${post.slug || post.id}`;
+  const postPath = `/posts/${post.canonicalSlug || post.slug || post.id}`;
   const seriesHubPath = collectionSlug
     ? `/collections/${collectionSlug}`
     : `/categories/${categorySlug}`;

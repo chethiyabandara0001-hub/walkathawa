@@ -11,7 +11,11 @@ import { getTaxonomySlug } from '../lib/slugs';
 import { ensureHttpsUrl, formatRelativeTime } from '../utils/imageUtils';
 
 export function CollectionsPage() {
-  const { posts, collections, categories } = useApp();
+  const { posts: allPosts, collections, categories } = useApp();
+  const posts = useMemo(
+    () => allPosts.filter((p) => !p.canonicalSlug || p.canonicalSlug === p.slug),
+    [allPosts]
+  );
 
   const description = truncateSinhalaDescription(
     `සියලුම සිංහල වල් කතා එකතු (${collections.length} Collections). Browse multi-part Sinhala Wal Katha & Wela Katha series on Wal Kathawa.`,
@@ -198,7 +202,11 @@ export function CollectionsPage() {
 }
 
 export function CategoriesPage() {
-  const { posts, categories, collections } = useApp();
+  const { posts: allPosts, categories, collections } = useApp();
+  const posts = useMemo(
+    () => allPosts.filter((p) => !p.canonicalSlug || p.canonicalSlug === p.slug),
+    [allPosts]
+  );
 
   const description = truncateSinhalaDescription(
     `සිංහල වල් කතා සහ වැල කතා වර්ගීකරණ (${categories.length} Categories). Browse all Sinhala Wal Katha story categories on Wal Kathawa.`,

@@ -16,7 +16,6 @@ import {
   LEGACY_CATEGORY_SLUG_REDIRECTS,
   LEGACY_COLLECTION_SLUG_REDIRECTS,
 } from './slugs.ts';
-import { getInlineBannerMap } from './adLayout.ts';
 import {
   buildSitemapXml,
   invalidateSitemapCache,
@@ -337,6 +336,11 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
     ['https://walkathawa.com/posts?page=1', 'https://walkathawa.com/posts'],
     ['https://walkathawa.com/?page=1', 'https://walkathawa.com/'],
     ['https://walkathawa.com/posts/janu-akka?fbclid=123', 'https://walkathawa.com/posts/janu-akka'],
+    ['http://walkathawa.com/posts/janu-akka', 'https://walkathawa.com/posts/janu-akka'],
+    ['https://walkathawa.com/Posts/Janu-Akka', 'https://walkathawa.com/posts/janu-akka'],
+    ['https://walkathawa.com/posts?page=99', 'https://walkathawa.com/posts'],
+    ['https://walkathawa.com/?page=99', 'https://walkathawa.com/'],
+    ['https://walkathawa.com/categories/4sam?page=2', 'https://walkathawa.com/categories/4sam'],
   ];
 
   for (const [srcUrl, expectedDest] of redirectCases) {
@@ -345,7 +349,17 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
     assert.equal(r.headers.get('location'), expectedDest, `Mismatch redirect for ${srcUrl}`);
   }
 
-  // 2b. Paginated archive URL (?page=2) returns 200 OK with self-referencing canonical and unique Page 2 title
+  // 2b. Paginated archive URLs (?page=2, ?page=3) return 200 OK with self-referencing canonical, unique title, and actual Page 2/3 story links in raw SSR HTML
+  const rawData = JSON.parse(
+    await fs.readFile(path.join(rootDir, 'src/data/prerenderedData.json'), 'utf8')
+  );
+  const canonicalPosts = rawData.posts.filter(
+    (p: any) => !p.canonicalSlug || p.canonicalSlug === p.slug
+  );
+  const page1FirstSlug = canonicalPosts[0].slug;
+  const page2FirstSlug = canonicalPosts[30].slug;
+  const page3FirstSlug = canonicalPosts[60].slug;
+
   const rPage2 = await worker.fetch(
     new Request('https://walkathawa.com/posts?page=2'),
     env
@@ -358,8 +372,45 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
   );
   assert.ok(page2Html.includes('(Page 2)'), 'Paginated /posts?page=2 must include (Page 2) in title');
   assert.doesNotMatch(page2Html, /content="noindex/i, 'Paginated /posts?page=2 must be indexable');
+  assert.ok(
+    page2Html.includes(`/posts/${page2FirstSlug}`),
+    `Paginated /posts?page=2 must contain Page 2 story /posts/${page2FirstSlug} in raw SSR HTML`
+  );
+  assert.ok(
+    !page2Html.includes(`href="/posts/${page1FirstSlug}"`),
+    `Paginated /posts?page=2 must not render Page 1 story /posts/${page1FirstSlug}`
+  );
 
-  // 3. Direct 200 OK on canonical flat-HTML pages (zero redirects, old ads removed, exact 3 banner placements)
+  const rPage3 = await worker.fetch(
+    new Request('https://walkathawa.com/posts?page=3'),
+    env
+  );
+  assert.equal(rPage3.status, 200);
+  const page3Html = await rPage3.text();
+  assert.ok(
+    page3Html.includes('<link rel="canonical" href="https://walkathawa.com/posts?page=3" />'),
+    'Paginated /posts?page=3 must have self-referencing canonical'
+  );
+  assert.ok(
+    page3Html.includes(`/posts/${page3FirstSlug}`),
+    `Paginated /posts?page=3 must contain Page 3 story /posts/${page3FirstSlug} in raw SSR HTML`
+  );
+
+  // 2c. Duplicate article /posts/allapu-gedara-akka returns 200 with canonical pointing to /posts/eha-gedara-akkagee-kukku
+  const rDupStory = await worker.fetch(
+    new Request('https://walkathawa.com/posts/allapu-gedara-akka'),
+    env
+  );
+  assert.equal(rDupStory.status, 200);
+  const dupStoryHtml = await rDupStory.text();
+  assert.ok(
+    dupStoryHtml.includes(
+      '<link rel="canonical" href="https://walkathawa.com/posts/eha-gedara-akkagee-kukku" />'
+    ),
+    'Duplicate story allapu-gedara-akka must canonicalize to eha-gedara-akkagee-kukku'
+  );
+
+  // 3. Direct 200 OK on canonical flat-HTML pages (zero redirects, zero ads)
   const googlebotHeaders = {
     'User-Agent':
       'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
@@ -392,7 +443,8 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
     assert.match(botHtml, /<h1[\s>]/i, `Missing <h1> on ${route}`);
     assert.doesNotMatch(botHtml, /popunder-swap\.js/i);
     assert.doesNotMatch(botHtml, /ahuramazda\.org/i);
-    assert.doesNotMatch(botHtml, /brijmohan\.org\/14\//i);
+    assert.doesNotMatch(botHtml, /brijmohan\.org/i);
+    assert.doesNotMatch(botHtml, /data-ad-/i);
     assert.doesNotMatch(botHtml, /Page Not Found — පිටුව හමු නොවීය/);
 
     const humanResp = await worker.fetch(
@@ -401,36 +453,11 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
     );
     assert.equal(humanResp.status, 200);
     const humanHtml = await humanResp.text();
-    // Old ads completely removed
-    assert.doesNotMatch(humanHtml, /ahuramazda\.org/i, `Old popunder must be removed on ${route}`);
-    assert.doesNotMatch(humanHtml, /brijmohan\.org\/14\//i, `Old social bar must be removed on ${route}`);
+    // All ads completely removed
+    assert.doesNotMatch(humanHtml, /ahuramazda\.org/i, `Ads must be removed on ${route}`);
+    assert.doesNotMatch(humanHtml, /brijmohan\.org/i, `Banner ads must be removed on ${route}`);
     assert.doesNotMatch(humanHtml, /popunder-swap\.js/i);
-    assert.doesNotMatch(humanHtml, /data-ad-placement="mobile-sticky-bottom"/i);
-    assert.doesNotMatch(humanHtml, /data-ad-placement="mobile-in-feed"/i);
-
-    // Exact new banner placements
-    assert.equal(
-      humanHtml.split('data-ad-key="ddd37b67d2fd67224fb97e2ebc2ba1da"').length - 1,
-      8,
-      `Expected 8 x 160x600 banners (4 left + 4 right) on ${route}`
-    );
-    assert.equal(
-      humanHtml.split('data-ad-key="94f978f9e484ce94ba9c9a71029389c2"').length - 1,
-      2,
-      `Expected 2 x 728x90 footer banners on ${route}`
-    );
-    if (route.startsWith('/posts/')) {
-      assert.equal(
-        humanHtml.split('data-ad-placement="story-inline"').length - 1,
-        3,
-        `Expected 3 x 320x50 mid-story banners on ${route}`
-      );
-      assert.equal(
-        humanHtml.split('data-ad-key="8b7cf0d164a509e4bfdbd2075d5f7896"').length - 1,
-        3,
-        `Expected 3 x 320x50 mid-story keys on ${route}`
-      );
-    }
+    assert.doesNotMatch(humanHtml, /data-ad-/i, `Ad slots must be removed on ${route}`);
   }
 
   // Ensure removed /popunder-swap.js returns 404
@@ -492,6 +519,10 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
   assert.ok(sitemapXml.includes('<loc>https://walkathawa.com/posts/live-new-story</loc>'));
   assert.ok(sitemapXml.includes('<loc>https://walkathawa.com/posts/janu-akka</loc>'));
   assert.ok(!sitemapXml.includes('walkathawa.site'));
+  assert.ok(
+    !sitemapXml.includes('<loc>https://walkathawa.com/posts/allapu-gedara-akka</loc>'),
+    'Non-canonical duplicate story allapu-gedara-akka must be excluded from sitemap.xml'
+  );
 
   // 7. Sitemap revalidation webhook, IndexNow push & /admin noindex (no ad script even for human Chrome)
   const rReval = await worker.fetch(
@@ -530,17 +561,82 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
   assert.doesNotMatch(await rAdmin.text(), /popunder-swap\.js/i);
 });
 
-test('getInlineBannerMap evenly places 3 mid-story banners across story paragraphs', () => {
-  assert.equal(getInlineBannerMap(0, 3).size, 0);
+test('All 76 canonical posts are free of scraped competitor spam and receive >= 6 incoming internal links across prerendered HTML', async () => {
+  const raw = await fs.readFile(
+    path.join(rootDir, 'src/data/prerenderedData.json'),
+    'utf8'
+  );
+  const data = JSON.parse(raw);
 
-  for (const paraCount of [1, 3, 12, 28]) {
-    const map = getInlineBannerMap(paraCount, 3);
-    const totalMapped = Array.from(map.values()).reduce((sum, list) => sum + list.length, 0);
-    assert.equal(totalMapped, 3);
-    for (const idx of map.keys()) {
-      assert.ok(idx >= 0 && idx < paraCount);
+  // 1. Zero scraped competitor English SEO spam boilerplate in content or excerpts
+  const forbiddenSpamPattern =
+    /Wal Katha PDF|Wal Katha Zone|from the lens of Sex Katha|SL Wal Katha section|Sinhala Wal Katha Lokaya/i;
+  for (const post of data.posts) {
+    assert.doesNotMatch(
+      post.content || '',
+      forbiddenSpamPattern,
+      `Post ${post.slug} still contains scraped competitor English spam in content`
+    );
+    assert.doesNotMatch(
+      post.excerpt || '',
+      forbiddenSpamPattern,
+      `Post ${post.slug} still contains scraped competitor English spam in excerpt`
+    );
+  }
+
+  // 2. Check internal link graph across all prerendered HTML files in dist/
+  const distDir = path.join(rootDir, 'dist');
+  let distExists = true;
+  try {
+    await fs.access(path.join(distDir, 'index.html'));
+  } catch {
+    distExists = false;
+  }
+  if (!distExists) return;
+
+  const htmlFiles: string[] = [];
+  async function walk(dir: string) {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.name.endsWith('.html')) {
+        htmlFiles.push(full);
+      }
     }
   }
+  await walk(distDir);
+
+  const incomingLinks = new Map<string, number>();
+  const canonicalPosts = data.posts.filter(
+    (p: any) => !p.canonicalSlug || p.canonicalSlug === p.slug
+  );
+  assert.equal(canonicalPosts.length, 76, 'Expected 76 canonical stories');
+
+  for (const p of canonicalPosts) {
+    incomingLinks.set(p.slug, 0);
+  }
+
+  const linkRegex = /href="\/posts\/([^"?#/]+)"/g;
+  for (const file of htmlFiles) {
+    const html = await fs.readFile(file, 'utf8');
+    let m: RegExpExecArray | null;
+    while ((m = linkRegex.exec(html)) !== null) {
+      const slug = m[1];
+      if (incomingLinks.has(slug)) {
+        incomingLinks.set(slug, (incomingLinks.get(slug) || 0) + 1);
+      }
+    }
+  }
+
+  for (const [slug, count] of incomingLinks.entries()) {
+    assert.ok(
+      count >= 6,
+      `Canonical story /posts/${slug} has only ${count} incoming internal links across prerendered HTML (expected >= 6)`
+    );
+  }
 });
+
 
 

@@ -574,6 +574,44 @@ async function generateSeoDataAndSitemap() {
     }
   }
 
+  const SCRAPED_BOILERPLATE_REGEX =
+    /(As the initial scenes of this story unfold|We hope you found this first part of the story entertaining|Discover the charm of Wal Katha PDF stories|Get ready to be drawn into the unique narrative of|Journey through Sinhala Wal Katha Lokaya|Dive deep into the heart of Wal Katha PDF experiences|For readers who crave true-life tales,\s*Wal Katha Zone|Discover the intriguing true story of .* from the lens of Sex Katha)/i;
+
+  function sanitizeStoryTextAndExcerpt(rawContent, rawExcerpt) {
+    const rawParas = String(rawContent || '')
+      .split(/\n\s*\n/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    const cleanedParas = [];
+    for (const para of rawParas) {
+      if (SCRAPED_BOILERPLATE_REGEX.test(para)) {
+        continue;
+      }
+      if (
+        cleanedParas.length > 0 &&
+        cleanedParas[cleanedParas.length - 1] === para
+      ) {
+        continue;
+      }
+      cleanedParas.push(para);
+    }
+
+    const cleanContent =
+      cleanedParas.length > 0 ? cleanedParas.join('\n\n') : String(rawContent || '').trim();
+
+    let cleanExcerpt = String(rawExcerpt || '').trim();
+    if (!cleanExcerpt || SCRAPED_BOILERPLATE_REGEX.test(cleanExcerpt)) {
+      const firstSinhalaPara =
+        cleanedParas.find((p) => /[\u0D80-\u0DFF]/.test(p)) ||
+        cleanedParas[0] ||
+        '';
+      cleanExcerpt = firstSinhalaPara.replace(/\s+/g, ' ').trim().slice(0, 185);
+    }
+
+    return { cleanContent, cleanExcerpt };
+  }
+
   // Sort newest-first for archive display
   const sortedPosts = [...rawPosts]
     .sort((a, b) => b.createdTimeMs - a.createdTimeMs)
@@ -581,13 +619,24 @@ async function generateSeoDataAndSitemap() {
       const slug = slugById.get(p.id) || toRomanizedSlug(p.title || p.id, 60);
       const categorySlug = p.category ? getTaxonomySlug(p.category) : '';
       const collectionSlug = p.collection ? getTaxonomySlug(p.collection) : '';
+      const { cleanContent, cleanExcerpt } = sanitizeStoryTextAndExcerpt(
+        p.content,
+        p.excerpt
+      );
+      // story-1793420768438 (allapu-gedara-akka) is a verbatim duplicate of story-1793462549840 (eha-gedara-akkagee-kukku)
+      const canonicalSlug =
+        p.id === 'story-1793420768438' && slug !== 'eha-gedara-akkagee-kukku'
+          ? 'eha-gedara-akkagee-kukku'
+          : undefined;
+
       return {
         id: p.id,
         title: p.title,
         slug,
+        ...(canonicalSlug ? { canonicalSlug } : {}),
         legacySlug: p.legacySlug,
-        excerpt: p.excerpt,
-        content: p.content,
+        excerpt: cleanExcerpt,
+        content: cleanContent,
         category: p.category,
         categorySlug,
         collection: p.collection,
@@ -675,7 +724,12 @@ async function generateSeoDataAndSitemap() {
     };
   });
 
-  const postEntries = sortedPosts.map((p) => ({
+  // Exclude duplicate non-canonical URLs from sitemap.xml
+  const canonicalOnlyPosts = sortedPosts.filter(
+    (p) => !p.canonicalSlug || p.canonicalSlug === p.slug
+  );
+
+  const postEntries = canonicalOnlyPosts.map((p) => ({
     loc: `${ORIGIN}/posts/${p.slug}`,
     lastmod: p.updatedAt.split('T')[0] || latestPostLastmod,
     changefreq: 'weekly',

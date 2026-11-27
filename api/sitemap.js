@@ -238,6 +238,7 @@ export function buildSitemapXmlFromDataset({
   }
 
   for (const post of publishedPosts) {
+    if (post.canonicalSlug && post.canonicalSlug !== post.slug) continue;
     const loc = `${origin}/posts/${post.slug}`;
     if (seenLocs.has(loc)) continue;
     seenLocs.add(loc);

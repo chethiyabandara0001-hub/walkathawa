@@ -380,8 +380,11 @@ async function runPrerender() {
   );
   const seoData = JSON.parse(rawData);
   const posts = Array.isArray(seoData.posts) ? seoData.posts : [];
+  const canonicalPosts = posts.filter((p) => !p.canonicalSlug || p.canonicalSlug === p.slug);
   const categories = Array.isArray(seoData.categories) ? seoData.categories : [];
   const collections = Array.isArray(seoData.collections) ? seoData.collections : [];
+  const POSTS_PER_PAGE = 30;
+  const totalArchivePages = Math.max(1, Math.ceil(canonicalPosts.length / POSTS_PER_PAGE));
 
   const ssrOutfile = await bundleSsrEntry();
   const ssrEntryUrl = pathToFileURL(ssrOutfile).href;
@@ -389,7 +392,7 @@ async function runPrerender() {
 
   const routesToPrerender = [];
 
-  // 1. Homepage (/)
+  // 1. Homepage (/) & Paginated Homepage (/?page=2..N)
   const homeDesc = truncateSinhalaDescription(
     'දිනපතා අලුත් වන සිංහල වල් කතා, වැල කතා සහ කතා මාලා කියවන්න. Read the latest Sinhala Wal Katha & Wela Katha daily on Wal Kathawa.',
     155
@@ -407,13 +410,39 @@ async function runPrerender() {
           'Sinhala Wal Katha — සිංහල වල් කතා සහ අලුත් වැල කතා',
           homeDesc,
           `${ORIGIN}/`,
-          posts
+          canonicalPosts.slice(0, POSTS_PER_PAGE)
         ),
       ],
     },
   });
 
-  // 2. All Stories (/posts)
+  for (let pageNum = 2; pageNum <= totalArchivePages; pageNum++) {
+    const slice = canonicalPosts.slice(
+      (pageNum - 1) * POSTS_PER_PAGE,
+      pageNum * POSTS_PER_PAGE
+    );
+    const pageCanonicalPath = `/?page=${pageNum}`;
+    routesToPrerender.push({
+      url: pageCanonicalPath,
+      output: `/__page/index-${pageNum}`,
+      meta: {
+        title: `Sinhala Wal Katha – Aluth Wela Katha Daily (Page ${pageNum}) | Wal Kathawa`,
+        description: homeDesc,
+        canonicalPath: pageCanonicalPath,
+        type: 'website',
+        jsonLdEntities: [
+          buildCollectionPageJsonLd(
+            `Sinhala Wal Katha — අලුත්ම සිංහල වල් කතා (Page ${pageNum})`,
+            homeDesc,
+            `${ORIGIN}${pageCanonicalPath}`,
+            slice
+          ),
+        ],
+      },
+    });
+  }
+
+  // 2. All Stories (/posts) & Paginated All Stories (/posts?page=2..N)
   const postsDesc = truncateSinhalaDescription(
     'සියලුම සිංහල වල් කතා සහ අලුත් වැල කතා එකතුව. Browse the complete archive of Sinhala Wal Katha, Wela Katha, and serialized stories on Wal Kathawa.',
     155
@@ -438,11 +467,44 @@ async function runPrerender() {
           'All Sinhala Wal Katha Stories — සියලුම සිංහල වල් කතා',
           postsDesc,
           `${ORIGIN}/posts`,
-          posts
+          canonicalPosts.slice(0, POSTS_PER_PAGE)
         ),
       ],
     },
   });
+
+  for (let pageNum = 2; pageNum <= totalArchivePages; pageNum++) {
+    const slice = canonicalPosts.slice(
+      (pageNum - 1) * POSTS_PER_PAGE,
+      pageNum * POSTS_PER_PAGE
+    );
+    const pageCanonicalPath = `/posts?page=${pageNum}`;
+    routesToPrerender.push({
+      url: pageCanonicalPath,
+      output: `/__page/posts-${pageNum}`,
+      meta: {
+        title: `All Sinhala Wal Katha Stories (Page ${pageNum}) | Wal Kathawa`,
+        description: postsDesc,
+        canonicalPath: pageCanonicalPath,
+        type: 'website',
+        jsonLdEntities: [
+          buildBreadcrumbJsonLd(
+            [
+              { label: 'Home', href: '/' },
+              { label: 'Stories', href: '/posts' },
+            ],
+            `${ORIGIN}${pageCanonicalPath}`
+          ),
+          buildCollectionPageJsonLd(
+            `All Sinhala Wal Katha Stories — සියලුම සිංහල කතා (Page ${pageNum})`,
+            postsDesc,
+            `${ORIGIN}${pageCanonicalPath}`,
+            slice
+          ),
+        ],
+      },
+    });
+  }
 
   // 3. Categories Index (/categories)
   const catsDesc = truncateSinhalaDescription(
@@ -747,6 +809,7 @@ async function runPrerender() {
   // 8. Every Post Slug (/posts/:slug)
   for (const post of posts) {
     const postPath = `/posts/${post.slug}`;
+    const canonicalPostPath = `/posts/${post.canonicalSlug || post.slug}`;
     const postDesc = buildStoryMetaDescription(post);
     const catLabel = post.category || 'වෙනත්';
     const catSlug = post.categorySlug || getTaxonomySlug(catLabel);
@@ -757,7 +820,7 @@ async function runPrerender() {
       meta: {
         title: `${post.title} | Wal Kathawa`,
         description: postDesc,
-        canonicalPath: postPath,
+        canonicalPath: canonicalPostPath,
         type: 'article',
         image: post.coverImage,
         publishedTime: post.createdAt,
@@ -769,11 +832,11 @@ async function runPrerender() {
               { label: 'Home', href: '/' },
               { label: 'Stories', href: '/posts' },
               { label: catLabel, href: `/categories/${catSlug}` },
-              { label: post.title, href: postPath },
+              { label: post.title, href: canonicalPostPath },
             ],
-            `${ORIGIN}${postPath}`
+            `${ORIGIN}${canonicalPostPath}`
           ),
-          buildBlogPostingJsonLd(post, postDesc, `${ORIGIN}${postPath}`),
+          buildBlogPostingJsonLd(post, postDesc, `${ORIGIN}${canonicalPostPath}`),
         ],
       },
     });

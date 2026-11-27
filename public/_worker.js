@@ -1542,12 +1542,13 @@ function resolveCanonicalPath(rawPathname) {
   let cleanPathname =
     rawPathname === '/' ? '/' : rawPathname.replace(/\/+$/, '') || '/';
 
-  // 1. Strip /index.html or .html extension on page routes (except /404.html)
+  // 1. Strip /index.html or .html extension on page routes (except /404.html and site verification files)
   if (cleanPathname.toLowerCase() === '/index.html' || cleanPathname.toLowerCase() === '/index.htm') {
     cleanPathname = '/';
   } else if (
     cleanPathname.toLowerCase().endsWith('.html') &&
-    cleanPathname.toLowerCase() !== '/404.html'
+    cleanPathname.toLowerCase() !== '/404.html' &&
+    cleanPathname.toLowerCase() !== '/089fadaa5d83b12536442cc36fe86f96.html'
   ) {
     cleanPathname = cleanPathname.slice(0, -5) || '/';
   }

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { BreadcrumbItem } from '../types';
 
 export const SITE_ORIGIN = 'https://walkathawa.com';
@@ -8,6 +8,57 @@ export const DEFAULT_HOMEPAGE_TITLE =
 export const DEFAULT_HOMEPAGE_DESCRIPTION =
   'දිනපතා අලුත් වන සිංහල වල් කතා, වැල කතා සහ කතා මාලා කියවන්න. Read the latest Sinhala Wal Katha & Wela Katha daily on Wal Kathawa.';
 export const DEFAULT_OG_IMAGE = `${SITE_ORIGIN}/assets/aistudio/Untitled_Design_62137426.png`;
+
+export const MAX_SEO_KEYWORDS_COUNT = 150;
+export const MAX_SEO_KEYWORD_LENGTH = 80;
+
+export function parseSeoKeywordsInput(input: string | string[]): string[] {
+  const rawTokens = Array.isArray(input)
+    ? input.flatMap((entry) => String(entry || '').split(/[,，\n\r]+/))
+    : String(input || '').split(/[,，\n\r]+/);
+
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+
+  for (const token of rawTokens) {
+    const normalized = token
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, MAX_SEO_KEYWORD_LENGTH);
+    if (!normalized) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(normalized);
+    if (cleaned.length >= MAX_SEO_KEYWORDS_COUNT) break;
+  }
+
+  return cleaned;
+}
+
+let globalSiteSeoKeywords: string[] = [];
+const seoKeywordListeners = new Set<() => void>();
+
+export function getGlobalSeoKeywords(): string[] {
+  return globalSiteSeoKeywords;
+}
+
+export function setGlobalSeoKeywords(keywords: string[] | string): void {
+  const next = parseSeoKeywordsInput(keywords);
+  const unchanged =
+    next.length === globalSiteSeoKeywords.length &&
+    next.every((k, idx) => k === globalSiteSeoKeywords[idx]);
+  if (unchanged) return;
+  globalSiteSeoKeywords = next;
+  seoKeywordListeners.forEach((listener) => listener());
+}
+
+export function subscribeGlobalSeoKeywords(listener: () => void): () => void {
+  seoKeywordListeners.add(listener);
+  return () => {
+    seoKeywordListeners.delete(listener);
+  };
+}
 
 export interface BreadcrumbEntry extends BreadcrumbItem {
   name?: string;
@@ -25,6 +76,7 @@ export interface UseSeoOptions {
   publishedTime?: string;
   modifiedTime?: string;
   section?: string;
+  keywords?: string[];
   noindex?: boolean;
   breadcrumbs?: BreadcrumbEntry[];
   jsonLdEntities?: Record<string, unknown>[];
@@ -189,7 +241,10 @@ export function normalizeCanonicalUrl(
  * Builds the site-wide Organization and WebSite JSON-LD entities.
  * SearchAction points to /search?q={search_term_string} to avoid conflicting with Disallow: /?s= in robots.txt.
  */
-export function buildSiteWideJsonLd(): Record<string, unknown>[] {
+export function buildSiteWideJsonLd(
+  siteKeywords: string[] = []
+): Record<string, unknown>[] {
+  const cleanKeywords = parseSeoKeywordsInput(siteKeywords);
   const organizationSchema: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'Organization',
@@ -219,6 +274,7 @@ export function buildSiteWideJsonLd(): Record<string, unknown>[] {
     ],
     url: `${SITE_ORIGIN}/`,
     inLanguage: ['si-LK', 'en'],
+    ...(cleanKeywords.length > 0 ? { keywords: cleanKeywords.join(', ') } : {}),
     publisher: {
       '@id': `${SITE_ORIGIN}/#organization`,
     },
@@ -267,6 +323,7 @@ export function buildBlogPostingJsonLd(params: {
   authorName?: string;
   category?: string;
   wordCount?: number;
+  keywords?: string[];
 }): Record<string, unknown> {
   const pathOrUrl =
     params.canonicalUrl || (params.slug ? `/posts/${params.slug}` : '/');
@@ -278,6 +335,7 @@ export function buildBlogPostingJsonLd(params: {
     : DEFAULT_OG_IMAGE;
   const pubTime = params.publishedTime || new Date().toISOString();
   const modTime = params.modifiedTime || pubTime;
+  const cleanKeywords = parseSeoKeywordsInput(params.keywords || []);
 
   return {
     '@context': 'https://schema.org',
@@ -316,6 +374,7 @@ export function buildBlogPostingJsonLd(params: {
     },
     inLanguage: 'si-LK',
     articleSection: params.category || 'Sinhala Wal Katha',
+    ...(cleanKeywords.length > 0 ? { keywords: cleanKeywords.join(', ') } : {}),
     ...(params.wordCount && params.wordCount > 0
       ? { wordCount: params.wordCount }
       : {}),
@@ -384,10 +443,19 @@ export function useSeo({
   publishedTime,
   modifiedTime,
   section,
+  keywords = [],
   noindex = false,
   breadcrumbs = [],
   jsonLdEntities = [],
 }: UseSeoOptions): void {
+  const [globalKeywordsVersion, setGlobalKeywordsVersion] = useState(0);
+
+  useEffect(() => {
+    return subscribeGlobalSeoKeywords(() => {
+      setGlobalKeywordsVersion((v) => v + 1);
+    });
+  }, []);
+
   useEffect(() => {
     if (typeof document === 'undefined') return;
 
@@ -417,13 +485,13 @@ export function useSeo({
     const resolvedWidth = String(imageWidth || 1200);
     const resolvedHeight = String(imageHeight || 750);
 
-    document.title = cleanTitle;
+    const effectiveKeywords = parseSeoKeywordsInput([
+      ...getGlobalSeoKeywords(),
+      ...(keywords || []),
+      ...(section ? [section] : []),
+    ]);
 
-    // Remove any legacy <meta name="keywords"> tag if present
-    const existingKeywords = document.head.querySelector('meta[name="keywords"]');
-    if (existingKeywords) {
-      existingKeywords.remove();
-    }
+    document.title = cleanTitle;
 
     const upsertMeta = (
       attr: 'name' | 'property',
@@ -477,6 +545,11 @@ export function useSeo({
       .forEach((el) => el.remove());
 
     upsertMeta('name', 'description', cleanDescription);
+    if (effectiveKeywords.length > 0) {
+      upsertMeta('name', 'keywords', effectiveKeywords.join(', '));
+    } else {
+      removeMeta('name', 'keywords');
+    }
     upsertMeta(
       'name',
       'robots',
@@ -501,6 +574,9 @@ export function useSeo({
     upsertMeta('property', 'og:image:width', resolvedWidth);
     upsertMeta('property', 'og:image:height', resolvedHeight);
 
+    // Clean old article:tag entries before syncing
+    removeMeta('property', 'article:tag');
+
     if (type === 'article') {
       if (publishedTime) {
         upsertMeta('property', 'article:published_time', publishedTime);
@@ -515,6 +591,12 @@ export function useSeo({
       if (section) {
         upsertMeta('property', 'article:section', section);
       }
+      effectiveKeywords.slice(0, 10).forEach((kw) => {
+        const tagMeta = document.createElement('meta');
+        tagMeta.setAttribute('property', 'article:tag');
+        tagMeta.setAttribute('content', kw);
+        document.head.appendChild(tagMeta);
+      });
     } else {
       removeMeta('property', 'article:published_time');
       removeMeta('property', 'article:modified_time');
@@ -534,7 +616,9 @@ export function useSeo({
       .querySelectorAll('script[type="application/ld+json"]')
       .forEach((node) => node.remove());
 
-    const allEntities: Record<string, unknown>[] = [...buildSiteWideJsonLd()];
+    const allEntities: Record<string, unknown>[] = [
+      ...buildSiteWideJsonLd(effectiveKeywords),
+    ];
 
     // Every non-home page gets BreadcrumbList
     const isHomePage = resolvedCanonical === `${SITE_ORIGIN}/`;
@@ -550,7 +634,13 @@ export function useSeo({
 
     for (const entity of jsonLdEntities) {
       if (entity && typeof entity === 'object') {
-        allEntities.push(entity);
+        const enrichedEntity =
+          effectiveKeywords.length > 0 &&
+          (entity['@type'] === 'BlogPosting' || entity['@type'] === 'Article') &&
+          !entity.keywords
+            ? { ...entity, keywords: effectiveKeywords.join(', ') }
+            : entity;
+        allEntities.push(enrichedEntity);
       }
     }
 
@@ -577,6 +667,8 @@ export function useSeo({
     modifiedTime,
     section,
     noindex,
+    globalKeywordsVersion,
+    JSON.stringify(keywords),
     JSON.stringify(breadcrumbs),
     JSON.stringify(jsonLdEntities),
   ]);

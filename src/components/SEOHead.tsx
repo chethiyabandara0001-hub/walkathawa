@@ -89,6 +89,7 @@ export function SEOHead({
   articleSection,
   wordCount,
   breadcrumbs = [],
+  keywords = [],
   noindex = false,
   jsonLdEntities = [],
 }: SEOHeadProps) {
@@ -107,6 +108,7 @@ export function SEOHead({
         modifiedTime,
         category: articleSection,
         wordCount,
+        keywords,
       })
     );
   }
@@ -120,6 +122,7 @@ export function SEOHead({
     publishedTime,
     modifiedTime,
     section: articleSection,
+    keywords,
     noindex,
     breadcrumbs,
     jsonLdEntities: entities,

@@ -25,6 +25,7 @@ import {
   SEOHead,
   SEO_LIMITS,
   LONG_TAIL_2026_KEYWORDS,
+  DEFAULT_SEO_KEYWORDS,
   formatNaturalSeoTitle,
   formatNaturalSeoDescription,
 } from '../components/SEOHead';
@@ -37,7 +38,11 @@ import {
 } from '../utils/imageUtils';
 
 import { firebaseConfig } from '../firebase';
-import { SITE_ORIGIN } from '../lib/seo';
+import {
+  SITE_ORIGIN,
+  MAX_SEO_KEYWORDS_COUNT,
+  parseSeoKeywordsInput,
+} from '../lib/seo';
 import { getTaxonomySlug } from '../lib/slugs';
 
 export function AdminPage() {
@@ -45,9 +50,13 @@ export function AdminPage() {
     user,
     isAdmin,
     authReady,
+    signingIn,
+    authError,
+    authErrorCode,
     allPostsForAdmin,
     firestorePostsCount,
     signInWithGoogle,
+    signInWithGoogleRedirect,
     signOut,
     createPost,
     updatePost,
@@ -63,6 +72,8 @@ export function AdminPage() {
     addAdminEmail,
     removeAdminEmail,
     syncArchiveToFirestore,
+    seoKeywords,
+    saveSeoKeywords,
   } = useApp();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -92,6 +103,13 @@ export function AdminPage() {
   const [newAdminEmailInput, setNewAdminEmailInput] = useState('');
   const [adminStoryFilter, setAdminStoryFilter] = useState('');
   const [adminStoriesVisibleCount, setAdminStoriesVisibleCount] = useState(50);
+  const [seoKeywordsInput, setSeoKeywordsInput] = useState(() =>
+    seoKeywords.join(', ')
+  );
+  const [savingSeoKeywords, setSavingSeoKeywords] = useState(false);
+  const [seoKeywordsNotice, setSeoKeywordsNotice] = useState<string | null>(
+    null
+  );
   const [r2Status, setR2Status] = useState<{
     configured: boolean;
     bucket: string | null;
@@ -103,6 +121,10 @@ export function AdminPage() {
     { label: 'Home', href: '/' },
     { label: 'Admin Panel' },
   ];
+
+  useEffect(() => {
+    setSeoKeywordsInput(seoKeywords.join(', '));
+  }, [seoKeywords]);
 
   useEffect(() => {
     checkR2Status().then(setR2Status);
@@ -276,6 +298,43 @@ export function AdminPage() {
         err instanceof Error ? err.message : 'Failed to update admin configuration.'
       );
     }
+  };
+
+  const handleSaveSeoKeywords = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSavingSeoKeywords(true);
+    setSeoKeywordsNotice(null);
+    setErrorMessage(null);
+    try {
+      const saved = await saveSeoKeywords(seoKeywordsInput);
+      setSeoKeywordsInput(saved.join(', '));
+      setSeoKeywordsNotice(
+        saved.length > 0
+          ? `Saved & applied ${saved.length} SEO keyword(s) site-wide (<meta name="keywords">, JSON-LD & footer).`
+          : 'Cleared site-wide SEO keywords.'
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Failed to save SEO keywords to Firestore.'
+      );
+    } finally {
+      setSavingSeoKeywords(false);
+    }
+  };
+
+  const handleRemoveSingleSeoKeyword = (keywordToRemove: string) => {
+    const remaining = parseSeoKeywordsInput(seoKeywordsInput).filter(
+      (kw) => kw.toLowerCase() !== keywordToRemove.toLowerCase()
+    );
+    setSeoKeywordsInput(remaining.join(', '));
+    setSeoKeywordsNotice(null);
+  };
+
+  const handleResetDefaultSeoKeywords = () => {
+    setSeoKeywordsInput(DEFAULT_SEO_KEYWORDS.join(', '));
+    setSeoKeywordsNotice(null);
   };
 
   const handleRemoveImage = async (indexToRemove: number) => {
@@ -564,7 +623,7 @@ export function AdminPage() {
           Checking authentication status...
         </div>
       ) : !user ? (
-        <div className="max-w-md mx-auto my-12 p-8 rounded-2xl border border-slate-200 dark:border-[#1e2f52] bg-white dark:bg-[#111d38] text-center space-y-5">
+        <div className="max-w-lg mx-auto my-12 p-8 rounded-2xl border border-slate-200 dark:border-[#1e2f52] bg-white dark:bg-[#111d38] text-center space-y-5">
           <h2 className="text-xl font-bold text-slate-950 dark:text-white">
             Administrator Sign In
           </h2>
@@ -575,14 +634,64 @@ export function AdminPage() {
             </span>
             ) to manage categories and stories in Firestore.
           </p>
-          <button
-            type="button"
-            onClick={signInWithGoogle}
-            className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold rounded-xl bg-[#162544] dark:bg-blue-600 text-white hover:opacity-90 transition-opacity cursor-pointer"
-          >
-            <LogIn className="w-4 h-4" />
-            <span>Continue with Google</span>
-          </button>
+
+          {authError && (
+            <div className="p-4 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 text-left space-y-2.5">
+              <p className="text-xs font-semibold text-red-700 dark:text-red-300">
+                Sign-In Failed{authErrorCode ? ` (${authErrorCode})` : ''}
+              </p>
+              <p className="text-xs text-red-800 dark:text-red-200 leading-relaxed">
+                {authError}
+              </p>
+              {authErrorCode === 'auth/unauthorized-domain' && (
+                <div className="pt-1 space-y-2">
+                  <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                    Add{' '}
+                    <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-black/40 font-mono">
+                      {typeof window !== 'undefined' ? window.location.hostname : 'walkathawa.com'}
+                    </code>{' '}
+                    (and <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-black/40 font-mono">walkathawa.com</code>) in Firebase Console:
+                  </p>
+                  <a
+                    href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    <span>Open Firebase Authorized Domains Settings</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={signInWithGoogle}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold rounded-xl bg-[#162544] dark:bg-blue-600 text-white hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-60"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{signingIn ? 'Opening Google Sign-In...' : 'Continue with Google'}</span>
+            </button>
+
+            {(authErrorCode === 'auth/popup-blocked' ||
+              authErrorCode === 'auth/popup-closed-by-user' ||
+              authErrorCode === 'auth/cancelled-popup-request') &&
+              typeof window !== 'undefined' &&
+              window.self === window.top && (
+                <button
+                  type="button"
+                  disabled={signingIn}
+                  onClick={signInWithGoogleRedirect}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium rounded-xl border border-slate-200 dark:border-[#1e2f52] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#162544] transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <span>Popup blocked? Sign in via Redirect instead</span>
+                </button>
+              )}
+          </div>
         </div>
       ) : !isAdmin ? (
         <div className="max-w-lg mx-auto my-12 p-8 rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50/40 dark:bg-red-950/20 text-center space-y-4">
@@ -590,9 +699,8 @@ export function AdminPage() {
             Access Restricted
           </h2>
           <p className="text-sm text-slate-700 dark:text-slate-300">
-            Signed in as <strong>{user.email}</strong>. Only{' '}
-            <code className="font-mono">{ADMIN_EMAIL}</code> has administrator
-            permissions to modify stories.
+            Signed in as <strong>{user.email}</strong>. Only authorized administrator accounts (
+            <code className="font-mono">{ADMIN_EMAIL}</code>) have permissions to open the Admin Panel.
           </p>
           <button
             type="button"
@@ -1455,6 +1563,108 @@ export function AdminPage() {
                       </button>
                     )}
                   </div>
+                );
+              })()}
+            </div>
+
+            {/* Site-Wide SEO Keywords Manager (Comma-Separated) */}
+            <div className="p-5 rounded-2xl border border-slate-200 dark:border-[#1e2f52] bg-white dark:bg-[#111d38] space-y-4">
+              {(() => {
+                const parsedPreviewKeywords =
+                  parseSeoKeywordsInput(seoKeywordsInput);
+                const hasUnsavedChanges =
+                  parsedPreviewKeywords.join(', ') !== seoKeywords.join(', ');
+                return (
+                  <form onSubmit={handleSaveSeoKeywords} className="space-y-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-950 dark:text-white flex items-center gap-2">
+                          <Globe className="w-4 h-4 text-blue-500" />
+                          <span>Site-Wide SEO Keywords</span>
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          Enter keywords separated by commas. Applied live to every page&apos;s <code className="font-mono">&lt;meta name=&quot;keywords&quot;&gt;</code>, <code className="font-mono">WebSite</code> &amp; <code className="font-mono">BlogPosting</code> JSON-LD, and footer.
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                        {parsedPreviewKeywords.length}/{MAX_SEO_KEYWORDS_COUNT}
+                      </span>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="site-seo-keywords-input"
+                        className="sr-only"
+                      >
+                        SEO Keywords separated by commas
+                      </label>
+                      <textarea
+                        id="site-seo-keywords-input"
+                        rows={3}
+                        value={seoKeywordsInput}
+                        onChange={(e) => {
+                          setSeoKeywordsInput(e.target.value);
+                          setSeoKeywordsNotice(null);
+                        }}
+                        placeholder="e.g. Sinhala Wal Katha, සිංහල වල් කතා, Aluth Wal Katha 2026, Wela Katha, Wife Katha"
+                        className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0a1124] border border-slate-200 dark:border-[#1e2f52] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500 leading-relaxed"
+                      />
+                    </div>
+
+                    {parsedPreviewKeywords.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-2.5 rounded-lg bg-slate-50 dark:bg-[#0a1124] border border-slate-200 dark:border-[#1e2f52]">
+                        {parsedPreviewKeywords.map((kw) => (
+                          <span
+                            key={kw}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-[#111d38] border border-slate-200 dark:border-[#1e2f52] text-[11px] text-slate-700 dark:text-slate-200"
+                          >
+                            <span>{kw}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSingleSeoKeyword(kw)}
+                              aria-label={`Remove keyword ${kw}`}
+                              className="text-slate-400 hover:text-red-500 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {seoKeywordsNotice && (
+                      <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                        <span>{seoKeywordsNotice}</span>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={savingSeoKeywords}
+                        onClick={handleResetDefaultSeoKeywords}
+                        className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#1e2f52] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#162544] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Load Defaults
+                      </button>
+
+                      <button
+                        type="submit"
+                        disabled={savingSeoKeywords}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#162544] dark:bg-blue-600 text-white hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>
+                          {savingSeoKeywords
+                            ? 'Saving Keywords...'
+                            : hasUnsavedChanges
+                            ? 'Save & Apply Keywords'
+                            : 'Save SEO Keywords'}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
                 );
               })()}
             </div>

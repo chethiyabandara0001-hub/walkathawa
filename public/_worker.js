@@ -669,6 +669,128 @@ async function fetchDynamicFirestorePostBySlug(slug, env, fetchFn) {
   }
 }
 
+let cachedSeoKeywords = null;
+let cachedSeoKeywordsAt = 0;
+const SEO_KEYWORDS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function parseWorkerSeoKeywords(input) {
+  const rawItems = Array.isArray(input)
+    ? input
+    : typeof input === 'string'
+    ? input.split(/[,\n\r，]+/)
+    : [];
+  const seen = new Set();
+  const result = [];
+  for (const item of rawItems) {
+    const cleaned = String(item || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(cleaned);
+    if (result.length >= 150) break;
+  }
+  return result;
+}
+
+async function fetchLiveSiteSeoKeywords(env, fetchFn) {
+  const now = Date.now();
+  if (
+    Array.isArray(cachedSeoKeywords) &&
+    now - cachedSeoKeywordsAt < SEO_KEYWORDS_CACHE_TTL_MS
+  ) {
+    return cachedSeoKeywords;
+  }
+
+  const fb = getFirestoreRestBase(env);
+  if (!fb) return [];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    const resp = await fetchFn(
+      `${fb.base}/settings/seo?${fb.keyParam}`,
+      { signal: controller.signal }
+    );
+    if (!resp || !resp.ok) {
+      cachedSeoKeywords = [];
+      cachedSeoKeywordsAt = now;
+      return [];
+    }
+    const doc = await resp.json();
+    const fields = doc && doc.fields ? doc.fields : null;
+    if (!fields) {
+      cachedSeoKeywords = [];
+      cachedSeoKeywordsAt = now;
+      return [];
+    }
+    const listVal = parseFirestoreField(fields.seoKeywords);
+    const textVal = parseFirestoreField(fields.rawKeywordsText);
+    const parsed = parseWorkerSeoKeywords(
+      Array.isArray(listVal) && listVal.length > 0 ? listVal : textVal
+    );
+    cachedSeoKeywords = parsed;
+    cachedSeoKeywordsAt = now;
+    return parsed;
+  } catch {
+    return Array.isArray(cachedSeoKeywords) ? cachedSeoKeywords : [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function injectSeoKeywordsIntoHtml(html, keywords) {
+  if (!html || !Array.isArray(keywords) || keywords.length === 0) {
+    return html;
+  }
+  const keywordsStr = keywords.join(', ');
+  const metaTag = `<meta name="keywords" content="${escapeHtmlAttr(keywordsStr)}" />`;
+
+  let out = html;
+  if (/<meta\s+name="keywords"\s+content="[^"]*"\s*\/?>/i.test(out)) {
+    out = out.replace(
+      /<meta\s+name="keywords"\s+content="[^"]*"\s*\/?>/i,
+      metaTag
+    );
+  } else if (/<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i.test(out)) {
+    out = out.replace(
+      /(<meta\s+name="description"\s+content="[^"]*"\s*\/?>)/i,
+      `$1\n    ${metaTag}`
+    );
+  } else if (/<\/head>/i.test(out)) {
+    out = out.replace(/<\/head>/i, `    ${metaTag}\n  </head>`);
+  }
+
+  // Also enrich WebSite and BlogPosting JSON-LD blocks with live keywords
+  out = out.replace(
+    /(<script\s+type="application\/ld\+json"[^>]*data-entity-type="(WebSite|BlogPosting)"[^>]*>)([\s\S]*?)(<\/script>)/gi,
+    (match, openTag, entityType, jsonBody, closeTag) => {
+      try {
+        const parsed = JSON.parse(jsonBody);
+        if (entityType === 'WebSite') {
+          parsed.keywords = keywordsStr;
+        } else if (entityType === 'BlogPosting') {
+          const existing = typeof parsed.keywords === 'string'
+            ? parseWorkerSeoKeywords(parsed.keywords)
+            : [];
+          const merged = parseWorkerSeoKeywords([...existing, ...keywords]);
+          if (merged.length > 0) {
+            parsed.keywords = merged.join(', ');
+          }
+        }
+        return `${openTag}${JSON.stringify(parsed)}${closeTag}`;
+      } catch {
+        return match;
+      }
+    }
+  );
+
+  return out;
+}
+
 function renderDynamicStoryHtml(shellHtml, post) {
   const canonicalUrl = `${SITE_ORIGIN}/posts/${post.slug}`;
   const title = `${post.title} | Wal Kathawa`;
@@ -1642,6 +1764,8 @@ export default {
             headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
           });
         }
+        cachedSeoKeywords = null;
+        cachedSeoKeywordsAt = 0;
         if (edgeCache) {
           const sitemapCacheKey = new Request(`${SITE_ORIGIN}/sitemap.xml`, { method: 'GET' });
           const rssCacheKey = new Request(`${SITE_ORIGIN}/rss.xml`, { method: 'GET' });
@@ -1948,13 +2072,24 @@ export default {
             if (paginatedResp && paginatedResp.status === 200) {
               const pageHeaders = new Headers(paginatedResp.headers);
               pageHeaders.set('Content-Type', 'text/html; charset=utf-8');
-              return new Response(
-                method === 'HEAD' ? null : paginatedResp.body,
-                {
+              if (method === 'HEAD') {
+                return new Response(null, { status: 200, headers: pageHeaders });
+              }
+              const liveKeywords = await fetchLiveSiteSeoKeywords(env, fetchFn);
+              if (liveKeywords.length > 0) {
+                const pageHtml = injectSeoKeywordsIntoHtml(
+                  await paginatedResp.text(),
+                  liveKeywords
+                );
+                return new Response(pageHtml, {
                   status: 200,
                   headers: pageHeaders,
-                }
-              );
+                });
+              }
+              return new Response(paginatedResp.body, {
+                status: 200,
+                headers: pageHeaders,
+              });
             }
           }
 
@@ -1970,7 +2105,13 @@ export default {
               headers.set('X-Robots-Tag', 'noindex, follow');
             }
 
-            if (isPaginatedArchive && method !== 'HEAD') {
+            if (method === 'HEAD') {
+              return new Response(null, { status: 200, headers });
+            }
+
+            const liveKeywords = await fetchLiveSiteSeoKeywords(env, fetchFn);
+
+            if (isPaginatedArchive) {
               const baseCanonical = `${SITE_ORIGIN}${cleanPathname}`;
               const paginatedCanonical = `${baseCanonical}?page=${pageNum}`;
               let htmlText = await htmlResp.text();
@@ -1990,13 +2131,27 @@ export default {
                       ? `<title>${t}</title>`
                       : `<title>${t.replace(/\s*\|\s*Wal\s*Kathawa/i, ` (Page ${pageNum}) | Wal Kathawa`)}</title>`
                 );
+              if (liveKeywords.length > 0) {
+                htmlText = injectSeoKeywordsIntoHtml(htmlText, liveKeywords);
+              }
               return new Response(htmlText, {
                 status: 200,
                 headers,
               });
             }
 
-            return new Response(method === 'HEAD' ? null : htmlResp.body, {
+            if (liveKeywords.length > 0) {
+              const htmlText = injectSeoKeywordsIntoHtml(
+                await htmlResp.text(),
+                liveKeywords
+              );
+              return new Response(htmlText, {
+                status: 200,
+                headers,
+              });
+            }
+
+            return new Response(htmlResp.body, {
               status: 200,
               headers,
             });
@@ -2029,7 +2184,11 @@ export default {
               );
               if (shellResp && shellResp.ok) {
                 const shellHtml = await shellResp.text();
-                const rendered = renderDynamicStoryHtml(shellHtml, dynamicPost);
+                const liveKeywords = await fetchLiveSiteSeoKeywords(env, fetchFn);
+                const rendered = injectSeoKeywordsIntoHtml(
+                  renderDynamicStoryHtml(shellHtml, dynamicPost),
+                  liveKeywords
+                );
                 const headers = {
                   'Content-Type': 'text/html; charset=utf-8',
                   'Cache-Control': 'public, max-age=60, s-maxage=300',

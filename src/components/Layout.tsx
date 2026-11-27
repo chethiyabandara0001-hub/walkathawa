@@ -21,6 +21,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     toggleTheme,
     categories,
     collections,
+    seoKeywords,
     searchQuery,
     setSearchQuery,
   } = useApp();
@@ -363,7 +364,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <footer className="border-t border-slate-200 dark:border-[#1e2f52] bg-white dark:bg-[#0d1730] mt-8">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-6">
           <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400 max-w-5xl">
-            Wal Kathawa (walkathawa.com) is Sri Lanka&apos;s premier archive for Sinhala Wal Katha (සිංහල වල් කතා), Wela Katha (සිංහල වැල කතා), Aluth Wal Katha 2026, Wife Wal Katha, Amma Wal Katha, Akka Katha, and Sinhala Chithra Katha.
+            {seoKeywords.length > 0
+              ? `Wal Kathawa (walkathawa.com) — ${seoKeywords.join(', ')}.`
+              : "Wal Kathawa (walkathawa.com) is Sri Lanka's premier archive for Sinhala Wal Katha (සිංහල වල් කතා), Wela Katha (සිංහල වැල කතා), Aluth Wal Katha 2026, Wife Wal Katha, Amma Wal Katha, Akka Katha, and Sinhala Chithra Katha."}
           </p>
 
           {categories.length > 0 && (

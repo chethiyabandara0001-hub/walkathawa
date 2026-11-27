@@ -8,6 +8,9 @@ import {
   normalizeCanonicalUrl,
   truncateSinhalaDescription,
   buildStoryMetaDescription,
+  parseSeoKeywordsInput,
+  buildSiteWideJsonLd,
+  buildBlogPostingJsonLd,
 } from './seo.ts';
 import {
   getTaxonomySlug,
@@ -292,6 +295,25 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
+    if (url.includes('/documents/settings/seo')) {
+      return new Response(
+        JSON.stringify({
+          name: 'projects/test/databases/(default)/documents/settings/seo',
+          fields: {
+            seoKeywords: {
+              arrayValue: {
+                values: [
+                  { stringValue: 'wal katha' },
+                  { stringValue: 'sinhala wal katha' },
+                  { stringValue: 'සිංහල වල් කතා' },
+                ],
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
     return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
   };
 
@@ -440,6 +462,14 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
       botHtml.includes(`<link rel="canonical" href="${expectedCanonical}"`),
       `Missing exact canonical ${expectedCanonical} on ${route}`
     );
+    if (route === '/') {
+      assert.ok(
+        botHtml.includes(
+          '<meta name="6a97888e-site-verification" content="089fadaa5d83b12536442cc36fe86f96"'
+        ),
+        'Missing 6a97888e-site-verification meta tag on homepage'
+      );
+    }
     assert.match(botHtml, /<h1[\s>]/i, `Missing <h1> on ${route}`);
     assert.doesNotMatch(botHtml, /popunder-swap\.js/i);
     assert.doesNotMatch(botHtml, /ahuramazda\.org/i);
@@ -481,7 +511,31 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
     dynamicHtml.includes('<link rel="canonical" href="https://walkathawa.com/posts/live-new-story"')
   );
   assert.ok(dynamicHtml.includes('පළමු ඡේදය මෙහි ඇත.'));
+  assert.ok(
+    dynamicHtml.includes(
+      '<meta name="keywords" content="wal katha, sinhala wal katha, සිංහල වල් කතා" />'
+    ),
+    'Dynamic SSR story HTML must include live Firestore /settings/seo meta keywords'
+  );
+  assert.ok(
+    dynamicHtml.includes('"keywords":"wal katha, sinhala wal katha, සිංහල වල් කතා"'),
+    'Dynamic SSR story JSON-LD must include live Firestore /settings/seo keywords'
+  );
   assert.doesNotMatch(dynamicHtml, /ahuramazda\.org/i);
+
+  // Also verify prerendered static story HTML receives live Firestore /settings/seo meta keywords
+  const rPrerenderedKw = await worker.fetch(
+    new Request('https://walkathawa.com/posts/janu-akka', { headers: googlebotHeaders }),
+    env
+  );
+  assert.equal(rPrerenderedKw.status, 200);
+  const prerenderedKwHtml = await rPrerenderedKw.text();
+  assert.ok(
+    prerenderedKwHtml.includes(
+      '<meta name="keywords" content="wal katha, sinhala wal katha, සිංහල වල් කතා" />'
+    ),
+    'Prerendered story HTML must include live Firestore /settings/seo meta keywords'
+  );
 
   // 5. Nonexistent story returns genuine HTTP 404
   const r404 = await worker.fetch(
@@ -637,6 +691,43 @@ test('All 76 canonical posts are free of scraped competitor spam and receive >= 
     );
   }
 });
+
+test('parseSeoKeywordsInput parses comma-separated Sinhala/English keywords cleanly and applies them to JSON-LD builders', () => {
+  const parsed = parseSeoKeywordsInput(
+    ' wal katha, Sinhala Wal Katha, WAL KATHA,  සිංහල වල් කතා , , wela katha\n new story '
+  );
+  assert.deepEqual(parsed, [
+    'wal katha',
+    'Sinhala Wal Katha',
+    'සිංහල වල් කතා',
+    'wela katha',
+    'new story',
+  ]);
+
+  const siteJsonLd = buildSiteWideJsonLd(parsed);
+  const websiteEntity = siteJsonLd.find((e) => e['@type'] === 'WebSite');
+  assert.ok(websiteEntity, 'WebSite JSON-LD entity should exist');
+  assert.equal(
+    websiteEntity.keywords,
+    'wal katha, Sinhala Wal Katha, සිංහල වල් කතා, wela katha, new story'
+  );
+
+  const articleEntity = buildBlogPostingJsonLd({
+    canonicalUrl: 'https://walkathawa.com/posts/test-story',
+    title: 'Test Story',
+    description: 'Sample story description',
+    image: 'https://walkathawa.com/cover.webp',
+    publishedTime: '2026-11-27T00:00:00.000Z',
+    category: 'අම්ම පුතා',
+    keywords: parsed,
+  });
+  assert.equal(
+    articleEntity.keywords,
+    'wal katha, Sinhala Wal Katha, සිංහල වල් කතා, wela katha, new story'
+  );
+  assert.equal(articleEntity.articleSection, 'අම්ම පුතා');
+});
+
 
 
 

@@ -164,6 +164,11 @@
           "type": "string",
           "description": "Active Firebase storage bucket",
           "maxLength": 200
+        },
+        "seoKeywords": {
+          "type": "array",
+          "description": "Admin-managed site-wide SEO keywords applied to meta keywords and JSON-LD",
+          "maxLength": 150
         }
       }
     }

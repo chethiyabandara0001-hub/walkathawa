@@ -1,14 +1,17 @@
 import React, { createContext, useContext, useEffect, useState, useRef, useMemo } from 'react';
 import {
   User,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
 } from 'firebase/auth';
 import {
   arrayUnion,
   collection,
   doc,
+  getDoc,
   onSnapshot,
   orderBy,
   query,
@@ -57,6 +60,11 @@ import {
   ParsedJsonStory,
   sanitizeFirestoreDocId,
 } from '../lib/storyJsonParser';
+import {
+  parseSeoKeywordsInput,
+  setGlobalSeoKeywords,
+} from '../lib/seo';
+import { DEFAULT_SEO_KEYWORDS } from '../components/SEOHead';
 
 function triggerSitemapRevalidate(changedPaths: string[] = []) {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return;
@@ -246,6 +254,10 @@ interface AppContextType {
   user: User | null;
   isAdmin: boolean;
   authReady: boolean;
+  signingIn: boolean;
+  authError: string | null;
+  authErrorCode: string | null;
+  clearAuthError: () => void;
   posts: StoryPost[];
   allPostsForAdmin: StoryPost[];
   firestorePostsCount: number;
@@ -253,6 +265,7 @@ interface AppContextType {
   theme: 'dark' | 'light';
   toggleTheme: () => void;
   signInWithGoogle: () => Promise<void>;
+  signInWithGoogleRedirect: () => Promise<void>;
   signOut: () => Promise<void>;
   createPost: (input: CreatePostInput) => Promise<string>;
   updatePost: (input: UpdatePostInput) => Promise<void>;
@@ -282,6 +295,8 @@ interface AppContextType {
     items: ParsedJsonStory[],
     options: BulkImportOptions
   ) => Promise<BulkImportResult>;
+  seoKeywords: string[];
+  saveSeoKeywords: (rawOrList: string | string[]) => Promise<string[]>;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
 }
@@ -291,6 +306,10 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
+  const [isAdminDocVerified, setIsAdminDocVerified] = useState(false);
   const [firestorePosts, setFirestorePosts] = useState<StoryPost[]>(
     INITIAL_PRERENDERED_POSTS
   );
@@ -303,6 +322,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [adminEmails, setAdminEmails] = useState<string[]>([
     ADMIN_EMAIL.toLowerCase(),
   ]);
+  const [seoKeywords, setSeoKeywords] = useState<string[]>(() => {
+    setGlobalSeoKeywords(DEFAULT_SEO_KEYWORDS);
+    return DEFAULT_SEO_KEYWORDS;
+  });
   const [legacyCleaned, setLegacyCleaned] = useState<boolean>(true);
   const [archiveSeeded, setArchiveSeeded] = useState<boolean>(false);
   const [deletedPostIds, setDeletedPostIds] = useState<string[]>([]);
@@ -339,14 +362,114 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
+  const formatFirebaseAuthError = (err: unknown): { code: string; message: string } => {
+    const rawCode =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const rawMsg = err instanceof Error ? err.message : String(err || '');
+    const currentHost =
+      typeof window !== 'undefined' ? window.location.hostname : 'walkathawa.com';
+
+    if (rawCode === 'auth/unauthorized-domain' || rawMsg.includes('unauthorized-domain')) {
+      return {
+        code: 'auth/unauthorized-domain',
+        message: `Google Sign-In blocked: "${currentHost}" is not in Firebase Authorized Domains for project "${firebaseConfig.projectId}". Add "${currentHost}" under Firebase Console → Authentication → Settings → Authorized domains.`,
+      };
+    }
+    if (rawCode === 'auth/popup-blocked' || rawMsg.includes('popup-blocked')) {
+      return {
+        code: 'auth/popup-blocked',
+        message:
+          'Your browser blocked the Google sign-in popup window. Allow popups for this site and try again, or use "Sign in via Redirect" below.',
+      };
+    }
+    if (
+      rawCode === 'auth/popup-closed-by-user' ||
+      rawCode === 'auth/cancelled-popup-request'
+    ) {
+      return {
+        code: rawCode,
+        message:
+          'Google sign-in popup was closed before completing sign-in. Click "Continue with Google" to try again.',
+      };
+    }
+    if (rawCode === 'auth/operation-not-allowed') {
+      return {
+        code: 'auth/operation-not-allowed',
+        message: `Google Sign-In provider is not enabled in Firebase project "${firebaseConfig.projectId}". Enable Google under Authentication → Sign-in method.`,
+      };
+    }
+    if (rawCode === 'auth/network-request-failed') {
+      return {
+        code: 'auth/network-request-failed',
+        message: 'Network error while contacting Google Authentication. Check your connection and try again.',
+      };
+    }
+    return {
+      code: rawCode || 'auth/unknown',
+      message: rawMsg || 'Google sign-in failed. Please try again.',
+    };
+  };
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    let mounted = true;
+
+    getRedirectResult(auth)
+      .then((result) => {
+        if (!mounted) return;
+        if (result?.user) {
+          setUser(result.user);
+          setAuthError(null);
+          setAuthErrorCode(null);
+        }
+      })
+      .catch((err) => {
+        if (!mounted) return;
+        const formatted = formatFirebaseAuthError(err);
+        setAuthError(formatted.message);
+        setAuthErrorCode(formatted.code);
+      });
+
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      if (!mounted) return;
       setUser(currentUser);
       setAuthReady(true);
+      if (currentUser) {
+        setAuthError(null);
+        setAuthErrorCode(null);
+      }
     });
-    return () => unsubscribe();
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, []);
+
+  // Also verify /admins/{uid} document when a user signs in (mirrors firestore.rules isAdmin())
+  useEffect(() => {
+    if (typeof window === 'undefined' || !user?.uid) {
+      setIsAdminDocVerified(false);
+      return;
+    }
+    let cancelled = false;
+    checkFirestoreDatabaseExists().then((exists) => {
+      if (cancelled || !exists) return;
+      getDoc(doc(db, 'admins', user.uid))
+        .then((snap) => {
+          if (!cancelled) {
+            setIsAdminDocVerified(snap.exists());
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setIsAdminDocVerified(false);
+        });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid]);
 
   // Listen to /settings/admin for Firestore-stored Admin Configuration
   useEffect(() => {
@@ -375,6 +498,46 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         },
         () => {
           // Keep default ADMIN_EMAIL if offline or uninitialized
+        }
+      );
+    });
+
+    return () => {
+      isCancelled = true;
+      if (unsubscribe) unsubscribe();
+    };
+  }, []);
+
+  // Keep global SEO keyword registry in sync for every page's <meta name="keywords"> & JSON-LD
+  useEffect(() => {
+    setGlobalSeoKeywords(seoKeywords);
+  }, [seoKeywords]);
+
+  // Listen to /settings/seo for admin-managed site-wide SEO keywords
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let isCancelled = false;
+    let unsubscribe: (() => void) | undefined;
+
+    checkFirestoreDatabaseExists().then((exists) => {
+      if (isCancelled || !exists) return;
+      const seoConfigRef = doc(db, 'settings', 'seo');
+      unsubscribe = onSnapshot(
+        seoConfigRef,
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            if (Array.isArray(data?.seoKeywords)) {
+              const parsed = parseSeoKeywordsInput(data.seoKeywords);
+              setSeoKeywords(parsed);
+            } else if (typeof data?.rawKeywordsText === 'string') {
+              const parsed = parseSeoKeywordsInput(data.rawKeywordsText);
+              setSeoKeywords(parsed);
+            }
+          }
+        },
+        () => {
+          // Keep default keywords if offline or not yet initialized
         }
       );
     });
@@ -593,10 +756,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const isAdmin = Boolean(
     user &&
-      user.email &&
-      adminEmails.some(
-        (email) => email.toLowerCase() === user.email!.toLowerCase()
-      )
+      (isAdminDocVerified ||
+        (user.email &&
+          adminEmails.some(
+            (email) => email.toLowerCase() === user.email!.toLowerCase()
+          )))
   );
 
   const syncArchiveToFirestore = async (): Promise<number> => {
@@ -791,12 +955,56 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   };
 
+  const clearAuthError = () => {
+    setAuthError(null);
+    setAuthErrorCode(null);
+  };
+
   const signInWithGoogle = async () => {
-    await signInWithPopup(auth, googleProvider);
+    setSigningIn(true);
+    setAuthError(null);
+    setAuthErrorCode(null);
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      if (result?.user) {
+        setUser(result.user);
+      }
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err);
+      setAuthError(formatted.message);
+      setAuthErrorCode(formatted.code);
+      console.error('Google Sign-In error:', formatted.code, err);
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const signInWithGoogleRedirect = async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    setAuthErrorCode(null);
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err);
+      setAuthError(formatted.message);
+      setAuthErrorCode(formatted.code);
+      console.error('Google Redirect Sign-In error:', formatted.code, err);
+      setSigningIn(false);
+    }
   };
 
   const signOut = async () => {
-    await firebaseSignOut(auth);
+    setAuthError(null);
+    setAuthErrorCode(null);
+    try {
+      await firebaseSignOut(auth);
+      setIsAdminDocVerified(false);
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err);
+      setAuthError(formatted.message);
+      setAuthErrorCode(formatted.code);
+    }
   };
 
   const addCategory = async (categoryName: string): Promise<void> => {
@@ -1714,12 +1922,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   };
 
+  const saveSeoKeywords = async (
+    rawOrList: string | string[]
+  ): Promise<string[]> => {
+    if (!user || !isAdmin) {
+      throw new Error(`Only verified admin (${ADMIN_EMAIL}) can update SEO keywords.`);
+    }
+    const parsed = parseSeoKeywordsInput(rawOrList);
+    const path = 'settings/seo';
+    try {
+      await setDoc(
+        doc(db, 'settings', 'seo'),
+        {
+          seoKeywords: parsed,
+          rawKeywordsText: parsed.join(', '),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      setSeoKeywords(parsed);
+      setGlobalSeoKeywords(parsed);
+      triggerSitemapRevalidate(['/']);
+      return parsed;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  };
+
   return (
     <AppContext.Provider
       value={{
         user,
         isAdmin,
         authReady,
+        signingIn,
+        authError,
+        authErrorCode,
+        clearAuthError,
         posts,
         allPostsForAdmin,
         firestorePostsCount: firestorePosts.length,
@@ -1727,6 +1966,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         theme,
         toggleTheme,
         signInWithGoogle,
+        signInWithGoogleRedirect,
         signOut,
         createPost,
         updatePost,
@@ -1745,6 +1985,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         removeAdminEmail,
         syncArchiveToFirestore,
         bulkImportPosts,
+        seoKeywords,
+        saveSeoKeywords,
         searchQuery,
         setSearchQuery,
       }}

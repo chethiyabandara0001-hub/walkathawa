@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {
+  buildSampleBulkJson,
+  DEFAULT_FALLBACK_COVER_IMAGE,
+  parseStoriesJson,
+  sanitizeFirestoreDocId,
+} from './storyJsonParser.ts';
+import { VALIDATION_LIMITS } from '../types.ts';
+
+const rootDir = path.resolve(import.meta.dirname, '../..');
+
+test('parseStoriesJson handles 650+ stories including nested branches with unique valid Firestore IDs and fallback images', () => {
+  const rawStories: any[] = [];
+
+  // 200 standalone stories (some missing images or categories)
+  for (let i = 1; i <= 200; i++) {
+    rawStories.push({
+      title: `සිංහල කතාව ${i}`,
+      image: i % 5 === 0 ? '' : `http://cdn.example.com/img-${i}.jpg`,
+      story: `මෙය ${i} වන කතාවේ සම්පූර්ණ විස්තරයයි.\n\nදෙවන ඡේදය.`,
+      category: i % 2 === 0 ? 'වයිෆ් හෝ GF' : 'අක්කා මල්ලි',
+    });
+  }
+
+  // 150 parent series each with 3 nested branches = 450 branched stories (total = 650 stories)
+  for (let s = 1; s <= 150; s++) {
+    rawStories.push({
+      title: `Series Branch ${s}`,
+      image: `https://cdn.example.com/series-${s}.webp`,
+      category: 'පවුලේ කතා',
+      branches: [
+        {
+          title: `Series Branch ${s} - Part 1`,
+          story: `Part 1 content for series ${s}.`,
+        },
+        {
+          title: `Series Branch ${s} - Part 2`,
+          story: `Part 2 content for series ${s}.`,
+        },
+        {
+          title: `Series Branch ${s} - Part 3`,
+          image: `https://cdn.example.com/series-${s}-p3.webp`,
+          story: `Part 3 content for series ${s}.`,
+        },
+      ],
+    });
+  }
+
+  const result = parseStoriesJson(JSON.stringify({ stories: rawStories }));
+
+  assert.equal(result.stories.length, 650);
+  assert.equal(result.totalBranchesExpanded, 450);
+  assert.equal(result.skipped.length, 0);
+
+  const uniqueSlugs = new Set<string>();
+  for (const story of result.stories) {
+    assert.ok(story.title.length > 0 && story.title.length <= VALIDATION_LIMITS.POST_TITLE_MAX);
+    assert.ok(story.content.length > 0 && story.content.length <= VALIDATION_LIMITS.POST_CONTENT_MAX);
+    assert.ok(!uniqueSlugs.has(story.slug), `Duplicate slug generated: ${story.slug}`);
+    uniqueSlugs.add(story.slug);
+
+    const docId = sanitizeFirestoreDocId(story.slug);
+    assert.match(docId, VALIDATION_LIMITS.ID_REGEX, `Invalid Firestore docId: ${docId}`);
+
+    // Verify firestore.rules isValidStoryImages() guarantees
+    assert.ok(story.coverImage.length >= 1 && story.coverImage.length <= 750000);
+    assert.ok(story.images.length >= 1 && story.images.length <= 20);
+    assert.ok(!story.coverImage.startsWith('http://'), 'HTTP image URLs must be upgraded to HTTPS');
+  }
+
+  // Check fallback cover image applied when image was blank
+  const missingImageStory = result.stories[4]; // i = 5
+  assert.equal(missingImageStory.coverImage, DEFAULT_FALLBACK_COVER_IMAGE);
+
+  // Check branch inheritance (parent image, category, and parent title as collection)
+  const firstBranch = result.stories[200];
+  assert.equal(firstBranch.title, 'Series Branch 1 - Part 1');
+  assert.equal(firstBranch.category, 'පවුලේ කතා');
+  assert.equal(firstBranch.collection, 'Series Branch 1');
+  assert.equal(firstBranch.coverImage, 'https://cdn.example.com/series-1.webp');
+});
+
+test('parseStoriesJson supports category-map objects, NDJSON, and sample JSON template', () => {
+  // 1. Sample template
+  const sampleRes = parseStoriesJson(buildSampleBulkJson());
+  assert.equal(sampleRes.stories.length, 3);
+  assert.equal(sampleRes.totalBranchesExpanded, 2);
+
+  // 2. Category-grouped object map
+  const mapInput = {
+    'අම්ම පුතා': [
+      { title: 'Map Story 1', image: 'https://example.com/1.jpg', story: 'Body 1' },
+      { title: 'Invalid Missing Body' },
+    ],
+    'නැන්දා': [
+      { title: 'Map Story 2', story: 'Body 2' },
+    ],
+  };
+  const mapRes = parseStoriesJson(mapInput);
+  assert.equal(mapRes.stories.length, 2);
+  assert.equal(mapRes.skipped.length, 1);
+  assert.equal(mapRes.stories[0].category, 'අම්ම පුතා');
+  assert.equal(mapRes.stories[1].category, 'නැන්දා');
+
+  // 3. NDJSON (one story per line)
+  const ndjson = [
+    JSON.stringify({ title: 'Line 1', story: 'Line 1 body', image: 'https://example.com/a.jpg' }),
+    JSON.stringify({ title: 'Line 2', story: 'Line 2 body', image: 'https://example.com/b.jpg' }),
+  ].join('\n');
+  const ndjsonRes = parseStoriesJson(ndjson);
+  assert.equal(ndjsonRes.stories.length, 2);
+});
+
+test('parseStoriesJson seamlessly parses existing slpornhub archive JSON format', async () => {
+  const archivePath = path.join(
+    rootDir,
+    'public/assets/aistudio/slpornhub_stories_aa269cb0.json'
+  );
+  const rawText = await fs.readFile(archivePath, 'utf8');
+  const result = parseStoriesJson(rawText);
+
+  assert.ok(result.stories.length >= 40, `Expected >= 40 stories, got ${result.stories.length}`);
+  for (const s of result.stories) {
+    assert.equal(s.published, true, 'ISO timestamp in "published" field must mark story as published');
+    assert.ok(s.coverImage.startsWith('https://') || s.coverImage.startsWith('/'));
+    assert.ok(s.category.length > 0 && s.category.toLowerCase() !== 'all');
+  }
+});

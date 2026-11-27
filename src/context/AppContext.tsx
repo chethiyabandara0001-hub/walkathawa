@@ -16,6 +16,7 @@ import {
   deleteDoc,
   serverTimestamp,
   Timestamp,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   auth,
@@ -51,6 +52,11 @@ import {
   LEGACY_COLLECTION_SLUG_REDIRECTS,
   toRomanizedSlug,
 } from '../lib/slugs';
+import {
+  DEFAULT_FALLBACK_COVER_IMAGE,
+  ParsedJsonStory,
+  sanitizeFirestoreDocId,
+} from '../lib/storyJsonParser';
 
 function triggerSitemapRevalidate(changedPaths: string[] = []) {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return;
@@ -95,6 +101,48 @@ export interface CreatePostInput {
 export interface UpdatePostInput extends CreatePostInput {
   id: string;
   slug: string;
+}
+
+export type BulkDuplicateStrategy = 'skip' | 'overwrite' | 'create_new';
+
+export interface BulkImportProgress {
+  phase: 'preparing' | 'uploading' | 'updating_taxonomy' | 'done' | 'cancelled';
+  processed: number;
+  total: number;
+  uploaded: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  currentBatch: number;
+  totalBatches: number;
+  currentTitle: string;
+}
+
+export interface BulkImportFailure {
+  title: string;
+  sourcePath: string;
+  reason: string;
+}
+
+export interface BulkImportOptions {
+  duplicateStrategy: BulkDuplicateStrategy;
+  mirrorImagesToStorage?: boolean;
+  publishOverride?: 'keep' | 'publish' | 'draft';
+  signal?: AbortSignal;
+  onProgress?: (progress: BulkImportProgress) => void;
+}
+
+export interface BulkImportResult {
+  total: number;
+  uploaded: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  cancelled: boolean;
+  quotaExceeded: boolean;
+  newCategoriesCount: number;
+  newCollectionsCount: number;
+  failures: BulkImportFailure[];
 }
 
 interface RawPrerenderedPost {
@@ -230,6 +278,10 @@ interface AppContextType {
   addAdminEmail: (email: string) => Promise<void>;
   removeAdminEmail: (email: string) => Promise<void>;
   syncArchiveToFirestore: () => Promise<number>;
+  bulkImportPosts: (
+    items: ParsedJsonStory[],
+    options: BulkImportOptions
+  ) => Promise<BulkImportResult>;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
 }
@@ -1161,6 +1213,507 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const bulkImportPosts = async (
+    items: ParsedJsonStory[],
+    options: BulkImportOptions
+  ): Promise<BulkImportResult> => {
+    if (!user || !isAdmin) {
+      throw new Error(`Only verified admin (${ADMIN_EMAIL}) can bulk import stories.`);
+    }
+
+    const dbExists = await checkFirestoreDatabaseExists(true);
+    if (!dbExists) {
+      throw new Error(
+        `Cloud Firestore (default) database has not been created yet in Firebase Console for project "${firebaseConfig.projectId}".`
+      );
+    }
+
+    const total = items.length;
+    const failures: BulkImportFailure[] = [];
+    let uploaded = 0;
+    let updated = 0;
+    let skipped = 0;
+    let failed = 0;
+    let cancelled = false;
+    let quotaExceeded = false;
+
+    const emitProgress = (
+      phase: BulkImportProgress['phase'],
+      processed: number,
+      currentBatch: number,
+      totalBatches: number,
+      currentTitle: string
+    ) => {
+      options.onProgress?.({
+        phase,
+        processed,
+        total,
+        uploaded,
+        updated,
+        skipped,
+        failed,
+        currentBatch,
+        totalBatches,
+        currentTitle,
+      });
+    };
+
+    emitProgress('preparing', 0, 0, 0, 'Preparing stories for Firestore...');
+
+    // Index existing posts for fast duplicate lookup
+    const existingBySlug = new Map<string, StoryPost>();
+    const existingByTitle = new Map<string, StoryPost>();
+    const usedSlugs = new Set<string>();
+    const usedIds = new Set<string>();
+
+    for (const p of allPostsForAdmin) {
+      if (p.slug) {
+        existingBySlug.set(p.slug.toLowerCase(), p);
+        usedSlugs.add(p.slug.toLowerCase());
+      }
+      if (p.id) {
+        usedIds.add(p.id.toLowerCase());
+      }
+      if (p.title) {
+        existingByTitle.set(p.title.trim().toLowerCase(), p);
+      }
+    }
+
+    interface PreparedWrite {
+      docId: string;
+      slug: string;
+      isUpdate: boolean;
+      source: ParsedJsonStory;
+      payload: Record<string, unknown>;
+      estimatedBytes: number;
+    }
+
+    const preparedWrites: PreparedWrite[] = [];
+    const addedCategories = new Set<string>();
+    const addedCollections = new Set<string>();
+    const changedPaths: string[] = [];
+
+    const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+    const measureBytes = (obj: Record<string, unknown>): number => {
+      try {
+        const json = JSON.stringify(obj);
+        return textEncoder ? textEncoder.encode(json).length : json.length * 2;
+      } catch {
+        return 4096;
+      }
+    };
+
+    for (let i = 0; i < items.length; i++) {
+      if (options.signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+
+      const item = items[i];
+      const cleanTitle = item.title.trim().slice(0, VALIDATION_LIMITS.POST_TITLE_MAX);
+      const cleanContent = item.content.trim().slice(0, VALIDATION_LIMITS.POST_CONTENT_MAX);
+      const cleanCategory = item.category
+        .trim()
+        .slice(0, VALIDATION_LIMITS.POST_CATEGORY_MAX);
+      const cleanCollection = item.collection
+        .trim()
+        .slice(0, VALIDATION_LIMITS.POST_COLLECTION_MAX);
+      const cleanExcerpt = (
+        item.excerpt.trim() || cleanContent.replace(/\s+/g, ' ').slice(0, 180)
+      ).slice(0, VALIDATION_LIMITS.POST_EXCERPT_MAX);
+
+      if (!cleanTitle || !cleanContent) {
+        failed++;
+        failures.push({
+          title: cleanTitle || '(Untitled)',
+          sourcePath: item.sourcePath,
+          reason: 'Missing required title or story content.',
+        });
+        continue;
+      }
+
+      const baseSlug = toRomanizedSlug(
+        item.slug || cleanTitle,
+        VALIDATION_LIMITS.POST_SLUG_MAX
+      );
+      const matchedExisting =
+        existingBySlug.get(baseSlug.toLowerCase()) ||
+        existingByTitle.get(cleanTitle.toLowerCase());
+
+      if (matchedExisting && options.duplicateStrategy === 'skip') {
+        skipped++;
+        continue;
+      }
+
+      let targetSlug: string;
+      let targetDocId: string;
+      let isUpdate = false;
+
+      if (matchedExisting && options.duplicateStrategy === 'overwrite') {
+        targetSlug = matchedExisting.slug;
+        targetDocId = matchedExisting.id;
+        isUpdate = true;
+      } else {
+        targetSlug = deduplicateSlug(
+          baseSlug,
+          usedSlugs,
+          VALIDATION_LIMITS.POST_SLUG_MAX
+        );
+        usedSlugs.add(targetSlug.toLowerCase());
+
+        let candidateId = sanitizeFirestoreDocId(targetSlug);
+        if (usedIds.has(candidateId.toLowerCase())) {
+          candidateId = generateSafeId('post');
+        }
+        usedIds.add(candidateId.toLowerCase());
+        targetDocId = candidateId;
+      }
+
+      // Ensure Firestore security rule isValidId(postId) passes strictly
+      if (!VALIDATION_LIMITS.ID_REGEX.test(targetDocId)) {
+        targetDocId = generateSafeId('post');
+      }
+
+      let validImages = (item.images || [])
+        .map((img) => img.trim())
+        .filter(
+          (img) =>
+            img.length > 0 && img.length <= VALIDATION_LIMITS.POST_IMAGE_MAX_CHARS
+        )
+        .slice(0, VALIDATION_LIMITS.POST_IMAGES_MAX_COUNT);
+
+      if (validImages.length === 0) {
+        validImages = [DEFAULT_FALLBACK_COVER_IMAGE];
+      }
+
+      if (options.mirrorImagesToStorage) {
+        emitProgress(
+          'preparing',
+          i + 1,
+          0,
+          0,
+          `Mirroring images (${i + 1}/${total}): ${cleanTitle}`
+        );
+        const mirrored: string[] = [];
+        for (let imgIdx = 0; imgIdx < validImages.length; imgIdx++) {
+          const candidate = validImages[imgIdx];
+          if (isR2StoredUrl(candidate) || candidate.startsWith('/')) {
+            mirrored.push(candidate);
+          } else {
+            try {
+              const stored = await transferImageToR2(
+                candidate,
+                `${targetSlug}-${imgIdx + 1}.webp`
+              );
+              mirrored.push(
+                stored.length <= VALIDATION_LIMITS.POST_IMAGE_MAX_CHARS
+                  ? stored
+                  : candidate
+              );
+            } catch {
+              mirrored.push(candidate);
+            }
+          }
+        }
+        validImages = mirrored;
+      }
+
+      const finalPublished =
+        options.publishOverride === 'publish'
+          ? true
+          : options.publishOverride === 'draft'
+          ? false
+          : item.published !== false;
+
+      const createdAtTs = isUpdate && matchedExisting?.createdAt
+        ? Timestamp.fromDate(matchedExisting.createdAt)
+        : Timestamp.fromDate(
+            item.createdAt instanceof Date && !Number.isNaN(item.createdAt.getTime())
+              ? item.createdAt
+              : new Date()
+          );
+
+      const updatedAtTs = Timestamp.fromDate(
+        item.updatedAt instanceof Date && !Number.isNaN(item.updatedAt.getTime())
+          ? item.updatedAt
+          : new Date()
+      );
+
+      const payload: Record<string, unknown> = {
+        title: cleanTitle,
+        slug: targetSlug,
+        legacySlug: item.externalId || targetDocId,
+        excerpt: cleanExcerpt,
+        content: cleanContent,
+        category: cleanCategory,
+        collection: cleanCollection,
+        coverImage: validImages[0],
+        images: validImages,
+        authorEmail: user.email || ADMIN_EMAIL,
+        published: finalPublished,
+        createdAt: createdAtTs,
+        updatedAt: updatedAtTs,
+      };
+
+      const estimatedBytes = measureBytes({
+        title: cleanTitle,
+        slug: targetSlug,
+        excerpt: cleanExcerpt,
+        content: cleanContent,
+        category: cleanCategory,
+        collection: cleanCollection,
+        coverImage: validImages[0],
+        images: validImages,
+      });
+
+      // Firestore single-document hard ceiling is 1 MiB (1,048,576 bytes); keep safe margin
+      if (estimatedBytes > 900 * 1024) {
+        const trimmedContent = cleanContent.slice(0, 80000);
+        payload.content = trimmedContent;
+      }
+
+      preparedWrites.push({
+        docId: targetDocId,
+        slug: targetSlug,
+        isUpdate,
+        source: item,
+        payload,
+        estimatedBytes: Math.min(estimatedBytes, 900 * 1024),
+      });
+    }
+
+    // Group prepared writes into dual-limit batches (max 75 docs AND max 3 MiB per writeBatch)
+    const MAX_DOCS_PER_BATCH = 75;
+    const MAX_BYTES_PER_BATCH = 3 * 1024 * 1024;
+    const batches: PreparedWrite[][] = [];
+    let currentChunk: PreparedWrite[] = [];
+    let currentChunkBytes = 0;
+
+    for (const pw of preparedWrites) {
+      if (
+        currentChunk.length >= MAX_DOCS_PER_BATCH ||
+        (currentChunk.length > 0 &&
+          currentChunkBytes + pw.estimatedBytes > MAX_BYTES_PER_BATCH)
+      ) {
+        batches.push(currentChunk);
+        currentChunk = [];
+        currentChunkBytes = 0;
+      }
+      currentChunk.push(pw);
+      currentChunkBytes += pw.estimatedBytes;
+    }
+    if (currentChunk.length > 0) {
+      batches.push(currentChunk);
+    }
+
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const isQuotaError = (err: unknown): boolean => {
+      const msg = String(err instanceof Error ? err.message : err).toLowerCase();
+      return msg.includes('quota exceeded') || msg.includes('free daily');
+    };
+    const isTransientError = (err: unknown): boolean => {
+      const msg = String(err instanceof Error ? err.message : err).toLowerCase();
+      return (
+        msg.includes('resource-exhausted') ||
+        msg.includes('unavailable') ||
+        msg.includes('deadline-exceeded') ||
+        msg.includes('aborted') ||
+        msg.includes('internal') ||
+        msg.includes('network')
+      );
+    };
+
+    const totalBatches = batches.length;
+    let processedSoFar = skipped + failed;
+
+    for (let batchIdx = 0; batchIdx < totalBatches; batchIdx++) {
+      if (options.signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+
+      const chunk = batches[batchIdx];
+      const batchLabel = chunk[0]?.source.title || `Batch ${batchIdx + 1}`;
+      emitProgress(
+        'uploading',
+        processedSoFar,
+        batchIdx + 1,
+        totalBatches,
+        batchLabel
+      );
+
+      let batchCommitted = false;
+      let lastErr: unknown = null;
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const batch = writeBatch(db);
+          for (const pw of chunk) {
+            batch.set(doc(db, 'posts', pw.docId), pw.payload, { merge: true });
+          }
+          await batch.commit();
+          batchCommitted = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (isQuotaError(err)) {
+            quotaExceeded = true;
+            break;
+          }
+          if (attempt < 2 && isTransientError(err)) {
+            await sleep(attempt === 0 ? 1000 : 2500);
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (batchCommitted) {
+        for (const pw of chunk) {
+          if (pw.isUpdate) updated++;
+          else uploaded++;
+          const cat = String(pw.payload.category || '').trim();
+          const col = String(pw.payload.collection || '').trim();
+          if (cat) addedCategories.add(cat);
+          if (col) addedCollections.add(col);
+          if (changedPaths.length < 50) {
+            changedPaths.push(`/posts/${pw.slug}`);
+          }
+        }
+        processedSoFar += chunk.length;
+      } else if (quotaExceeded) {
+        for (const pw of chunk) {
+          failed++;
+          failures.push({
+            title: pw.source.title,
+            sourcePath: pw.source.sourcePath,
+            reason:
+              'Firestore daily quota exceeded. Remaining stories were not uploaded — you can resume with "Skip existing" once quota resets.',
+          });
+        }
+        processedSoFar += chunk.length;
+        break;
+      } else {
+        // Fallback: write documents individually so 1 invalid story never blocks the rest of the batch
+        for (const pw of chunk) {
+          if (options.signal?.aborted) {
+            cancelled = true;
+            break;
+          }
+          try {
+            await setDoc(doc(db, 'posts', pw.docId), pw.payload, { merge: true });
+            if (pw.isUpdate) updated++;
+            else uploaded++;
+            const cat = String(pw.payload.category || '').trim();
+            const col = String(pw.payload.collection || '').trim();
+            if (cat) addedCategories.add(cat);
+            if (col) addedCollections.add(col);
+            if (changedPaths.length < 50) {
+              changedPaths.push(`/posts/${pw.slug}`);
+            }
+          } catch (singleErr) {
+            if (isQuotaError(singleErr)) {
+              quotaExceeded = true;
+            }
+            failed++;
+            failures.push({
+              title: pw.source.title,
+              sourcePath: pw.source.sourcePath,
+              reason:
+                singleErr instanceof Error
+                  ? singleErr.message
+                  : lastErr instanceof Error
+                  ? lastErr.message
+                  : 'Failed to write document to Firestore.',
+            });
+            if (quotaExceeded) break;
+          }
+          processedSoFar++;
+        }
+        if (quotaExceeded) break;
+      }
+
+      emitProgress(
+        'uploading',
+        processedSoFar,
+        batchIdx + 1,
+        totalBatches,
+        batchLabel
+      );
+
+      // Brief yield between large batches to keep UI smooth and respect Firestore write rate limits
+      if (batchIdx < totalBatches - 1) {
+        await sleep(120);
+      }
+    }
+
+    // Update settings/taxonomy ONCE with all newly discovered categories & collections
+    const existingCatsLower = new Set(categories.map((c) => c.toLowerCase()));
+    const existingColsLower = new Set(collections.map((c) => c.toLowerCase()));
+    const newCats = Array.from(addedCategories).filter(
+      (c) => !existingCatsLower.has(c.toLowerCase())
+    );
+    const newCols = Array.from(addedCollections).filter(
+      (c) => !existingColsLower.has(c.toLowerCase())
+    );
+
+    if ((uploaded > 0 || updated > 0) && (newCats.length > 0 || newCols.length > 0)) {
+      emitProgress(
+        'updating_taxonomy',
+        processedSoFar,
+        totalBatches,
+        totalBatches,
+        'Updating categories & collections...'
+      );
+      try {
+        const mergedCategories = Array.from(
+          new Set([...categories, ...addedCategories])
+        ).sort();
+        const mergedCollections = Array.from(
+          new Set([...collections, ...addedCollections])
+        ).sort();
+        await setDoc(
+          doc(db, 'settings', 'taxonomy'),
+          {
+            categories: mergedCategories,
+            collections: mergedCollections,
+            legacyDefaultsRemoved: true,
+            initialArchiveSeeded: true,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } catch (taxErr) {
+        console.warn('Taxonomy update notice after bulk import:', taxErr);
+      }
+    }
+
+    if (uploaded > 0 || updated > 0) {
+      triggerSitemapRevalidate(changedPaths);
+    }
+
+    emitProgress(
+      cancelled ? 'cancelled' : 'done',
+      processedSoFar,
+      totalBatches,
+      totalBatches,
+      cancelled ? 'Import cancelled' : 'Import complete'
+    );
+
+    return {
+      total,
+      uploaded,
+      updated,
+      skipped,
+      failed,
+      cancelled,
+      quotaExceeded,
+      newCategoriesCount: newCats.length,
+      newCollectionsCount: newCols.length,
+      failures,
+    };
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -1191,6 +1744,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         addAdminEmail,
         removeAdminEmail,
         syncArchiveToFirestore,
+        bulkImportPosts,
         searchQuery,
         setSearchQuery,
       }}

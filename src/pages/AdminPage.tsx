@@ -17,8 +17,10 @@ import {
   Star,
   Layers,
   FolderKanban,
+  Search,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { BulkJsonUploader } from '../components/BulkJsonUploader';
 import {
   SEOHead,
   SEO_LIMITS,
@@ -88,6 +90,8 @@ export function AdminPage() {
   const [showSitemapModal, setShowSitemapModal] = useState(false);
   const [syncingArchive, setSyncingArchive] = useState(false);
   const [newAdminEmailInput, setNewAdminEmailInput] = useState('');
+  const [adminStoryFilter, setAdminStoryFilter] = useState('');
+  const [adminStoriesVisibleCount, setAdminStoriesVisibleCount] = useState(50);
   const [r2Status, setR2Status] = useState<{
     configured: boolean;
     bucket: string | null;
@@ -601,7 +605,9 @@ export function AdminPage() {
         </div>
       ) : (
         /* Verified Admin Workspace */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <>
+          <BulkJsonUploader />
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* Left 7 Columns: Add / Edit / Publish Story Form */}
           <div className="lg:col-span-7 p-6 rounded-2xl border border-slate-200 dark:border-[#1e2f52] bg-white dark:bg-[#111d38]">
             <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-200 dark:border-[#1e2f52]">
@@ -1289,32 +1295,66 @@ export function AdminPage() {
 
             {/* All Stories List */}
             <div className="p-5 rounded-2xl border border-slate-200 dark:border-[#1e2f52] bg-white dark:bg-[#111d38] space-y-4">
-              <div>
-                <h3 className="text-sm font-bold text-slate-950 dark:text-white">
-                  Manage Stories ({allPostsForAdmin.length} Total)
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Click Edit to modify or add images, or Delete to remove.
-                </p>
+              <div className="flex flex-col gap-2.5">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-950 dark:text-white">
+                    Manage Stories ({allPostsForAdmin.length} Total)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Click Edit to modify or add images, or Delete to remove.
+                  </p>
+                </div>
+                {allPostsForAdmin.length > 0 && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={adminStoryFilter}
+                      onChange={(e) => {
+                        setAdminStoryFilter(e.target.value);
+                        setAdminStoriesVisibleCount(50);
+                      }}
+                      placeholder="Filter stories by title, category, or collection..."
+                      className="w-full pl-8 pr-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0a1124] border border-slate-200 dark:border-[#1e2f52] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                )}
               </div>
 
               {allPostsForAdmin.length === 0 ? (
                 <div className="py-8 text-center text-xs text-slate-500">
                   No stories published yet. Use the form on the left to publish your first story.
                 </div>
-              ) : (
-                <div className="divide-y divide-slate-200 dark:divide-[#1e2f52] max-h-[520px] overflow-y-auto pr-1">
-                  {allPostsForAdmin.map((post) => {
-                    const isCurrentlyEditing = editingPostId === post.id;
-                    return (
-                      <div
-                        key={post.id}
-                        className={`py-3.5 flex items-center justify-between gap-3 rounded-lg px-2 transition-colors ${
-                          isCurrentlyEditing
-                            ? 'bg-slate-100 dark:bg-[#162544]'
-                            : ''
-                        }`}
-                      >
+              ) : (() => {
+                const q = adminStoryFilter.trim().toLowerCase();
+                const filteredAdminStories = q
+                  ? allPostsForAdmin.filter(
+                      (p) =>
+                        p.title.toLowerCase().includes(q) ||
+                        p.category.toLowerCase().includes(q) ||
+                        p.collection.toLowerCase().includes(q) ||
+                        p.slug.toLowerCase().includes(q)
+                    )
+                  : allPostsForAdmin;
+                const visibleAdminStories = filteredAdminStories.slice(
+                  0,
+                  adminStoriesVisibleCount
+                );
+
+                return (
+                  <div className="space-y-3">
+                    <div className="divide-y divide-slate-200 dark:divide-[#1e2f52] max-h-[520px] overflow-y-auto pr-1">
+                      {visibleAdminStories.map((post) => {
+                        const isCurrentlyEditing = editingPostId === post.id;
+                        return (
+                          <div
+                            key={post.id}
+                            className={`py-3.5 flex items-center justify-between gap-3 rounded-lg px-2 transition-colors ${
+                              isCurrentlyEditing
+                                ? 'bg-slate-100 dark:bg-[#162544]'
+                                : ''
+                            }`}
+                          >
                         <div className="flex items-center gap-3 min-w-0">
                           <img
                             src={post.coverImage}
@@ -1401,8 +1441,22 @@ export function AdminPage() {
                       </div>
                     );
                   })}
-                </div>
-              )}
+                    </div>
+                    {filteredAdminStories.length > adminStoriesVisibleCount && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAdminStoriesVisibleCount((prev) => prev + 50)
+                        }
+                        className="w-full py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#1e2f52] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#162544] transition-colors cursor-pointer"
+                      >
+                        Load More Stories (showing {visibleAdminStories.length} of{' '}
+                        {filteredAdminStories.length})
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Search Console, Sitemap & Backlink SEO Utility */}
@@ -1481,6 +1535,7 @@ export function AdminPage() {
             </div>
           </div>
         </div>
+        </>
       )}
     </div>
   );

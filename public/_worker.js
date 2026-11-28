@@ -1672,6 +1672,19 @@ function resolveCanonicalPath(rawPathname) {
     if (match) {
       return `/posts/${match.slug}`;
     }
+  } else if (
+    cleanPathname.length > 1 &&
+    !cleanPathname.slice(1).includes('/') &&
+    !/\.[a-z0-9]{2,8}$/i.test(cleanPathname)
+  ) {
+    // Root-level ASCII story slug redirect (e.g. /janu-akka -> /posts/janu-akka)
+    const lowerSeg = cleanPathname.slice(1).toLowerCase();
+    const match = (STATIC_ARCHIVE_INDEX.posts || []).find(
+      (p) => p.slug === lowerSeg || p.id === lowerSeg
+    );
+    if (match) {
+      return `/posts/${match.slug}`;
+    }
   }
 
   // 4. Lowercase ASCII page routes (e.g. /Posts/Janu-Akka -> /posts/janu-akka) while preserving static assets

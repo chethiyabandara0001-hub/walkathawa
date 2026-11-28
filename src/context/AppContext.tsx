@@ -13,6 +13,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -377,6 +378,9 @@ interface AppContextType {
   updatePost: (input: UpdatePostInput) => Promise<void>;
   togglePublishPost: (post: StoryPost) => Promise<void>;
   deletePost: (postId: string) => Promise<void>;
+  deleteAllPostsFromFirestore: (
+    onProgress?: (deleted: number, total: number) => void
+  ) => Promise<{ deletedPosts: number; failed: number }>;
   categories: string[];
   collections: string[];
   resolveCategoryFromParam: (param?: string) => {
@@ -429,6 +433,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [adminEmails, setAdminEmails] = useState<string[]>([
     ADMIN_EMAIL.toLowerCase(),
   ]);
+  const [adminCheckReady, setAdminCheckReady] = useState<boolean>(false);
   const [seoKeywords, setSeoKeywords] = useState<string[]>(() => {
     setGlobalSeoKeywords(DEFAULT_SEO_KEYWORDS);
     return DEFAULT_SEO_KEYWORDS;
@@ -491,14 +496,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // 2. Load PII-isolated /settings/admin ONLY when signed in & verified
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified || !user.email) {
+    if (!authReady) return;
+    if (!user || !user.emailVerified || !user.email) {
       setAdminEmails([ADMIN_EMAIL.toLowerCase()]);
+      setAdminCheckReady(true);
       return;
     }
 
     const userEmailLower = user.email.toLowerCase();
     const isPrimary = userEmailLower === ADMIN_EMAIL.toLowerCase();
     const adminRef = doc(db, 'settings', 'admin');
+
+    if (isPrimary) {
+      setAdminCheckReady(true);
+    }
 
     let unsub: (() => void) | undefined;
     let cancelled = false;
@@ -523,9 +534,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           } else {
             setAdminEmails([ADMIN_EMAIL.toLowerCase()]);
           }
+          setAdminCheckReady(true);
         },
         (error) => {
           if (cancelled) return;
+          setAdminCheckReady(true);
           // Non-admins receive permission-denied by Pillar 6 PII Isolation; keep primary admin default cleanly
           if (isPrimary) {
             console.warn('Unable to watch settings/admin:', error.message);
@@ -557,11 +570,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               attachAdminListener();
             }
           }
+          setAdminCheckReady(true);
         })
         .catch(() => {
           // Non-admin user: denied by security rules as intended
           if (!cancelled) {
             setAdminEmails([ADMIN_EMAIL.toLowerCase()]);
+            setAdminCheckReady(true);
           }
         });
     }
@@ -645,9 +660,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // 5. Real-time Firestore listener for /posts
   // Public readers MUST filter where('published', '==', true) to satisfy Pillar 8 Secure List Queries.
-  // Verified admins list all posts (including drafts). Sorting is performed client-side to avoid composite indexes.
+  // Wait for adminCheckReady so admins don't trigger two consecutive full-collection reads.
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || !adminCheckReady) return;
     setLoadingPosts(true);
     const postsPath = 'posts';
     const postsRef = collection(db, postsPath);
@@ -713,7 +728,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setLoadingPosts(false);
         const quotaMsg = getQuotaExceededHelpMessage(error);
         if (quotaMsg) {
-          console.error(quotaMsg);
+          console.warn(quotaMsg);
           return;
         }
         try {
@@ -725,7 +740,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     );
 
     return () => unsub();
-  }, [authReady, isAdmin]);
+  }, [authReady, adminCheckReady, isAdmin]);
 
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
@@ -1169,6 +1184,107 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         await deleteImageFromR2(imgUrl);
       }
     }
+  };
+
+  const deleteAllPostsFromFirestore = async (
+    onProgress?: (deleted: number, total: number) => void
+  ): Promise<{ deletedPosts: number; failed: number }> => {
+    const idSet = new Set<string>(firestorePosts.map((p) => p.id));
+    const imagesToDelete = new Set<string>();
+
+    for (const p of firestorePosts) {
+      if (Array.isArray(p.images)) {
+        for (const u of p.images) {
+          if (u) imagesToDelete.add(u);
+        }
+      }
+    }
+
+    try {
+      const snap = await getDocs(collection(db, 'posts'));
+      snap.forEach((docSnap) => {
+        idSet.add(docSnap.id);
+        const data = docSnap.data();
+        if (Array.isArray(data.images)) {
+          for (const u of data.images) {
+            if (typeof u === 'string' && u) imagesToDelete.add(u);
+          }
+        }
+      });
+    } catch (error) {
+      const quotaMsg = getQuotaExceededHelpMessage(error);
+      if (quotaMsg) throw new Error(quotaMsg);
+      handleFirestoreError(error, OperationType.LIST, 'posts');
+    }
+
+    const allIds = Array.from(idSet);
+    const total = allIds.length;
+    let deletedPosts = 0;
+    let failed = 0;
+    const BATCH_SIZE = 150;
+
+    onProgress?.(0, total);
+
+    for (let i = 0; i < allIds.length; i += BATCH_SIZE) {
+      const chunk = allIds.slice(i, i + BATCH_SIZE);
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, 'posts', id));
+      }
+
+      try {
+        await batch.commit();
+        deletedPosts += chunk.length;
+      } catch (batchErr) {
+        const quotaMsg = getQuotaExceededHelpMessage(batchErr);
+        if (quotaMsg) throw new Error(quotaMsg);
+
+        for (const id of chunk) {
+          try {
+            await deleteDoc(doc(db, 'posts', id));
+            deletedPosts++;
+          } catch (singleErr) {
+            const singleQuotaMsg = getQuotaExceededHelpMessage(singleErr);
+            if (singleQuotaMsg) throw new Error(singleQuotaMsg);
+            failed++;
+          }
+        }
+      }
+
+      onProgress?.(deletedPosts, total);
+    }
+
+    // Reset categories, collections, and deletedPostIds in /settings/taxonomy
+    try {
+      await setDoc(doc(db, 'settings', 'taxonomy'), {
+        categories: [],
+        collections: [],
+        deletedPostIds: [],
+        initialArchiveSeeded: true,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      const quotaMsg = getQuotaExceededHelpMessage(error);
+      if (quotaMsg) throw new Error(quotaMsg);
+      handleFirestoreError(error, OperationType.WRITE, 'settings/taxonomy');
+    }
+
+    setFirestorePosts([]);
+    setCustomCategories([]);
+    setCustomCollections([]);
+    setDeletedPostIds([]);
+    setInitialArchiveSeeded(true);
+
+    // Best-effort cleanup of R2 images
+    for (const imgUrl of imagesToDelete) {
+      try {
+        await deleteImageFromR2(imgUrl);
+      } catch {
+        // non-fatal cleanup error
+      }
+    }
+
+    return { deletedPosts, failed };
   };
 
   const syncArchiveToFirestore = async (): Promise<number> => {
@@ -1619,6 +1735,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updatePost,
         togglePublishPost,
         deletePost,
+        deleteAllPostsFromFirestore,
         categories,
         collections,
         resolveCategoryFromParam,

@@ -62,6 +62,7 @@ export function AdminPage() {
     updatePost,
     togglePublishPost,
     deletePost,
+    deleteAllPostsFromFirestore,
     categories,
     collections,
     addCategory,
@@ -71,7 +72,6 @@ export function AdminPage() {
     adminEmails,
     addAdminEmail,
     removeAdminEmail,
-    syncArchiveToFirestore,
     seoKeywords,
     saveSeoKeywords,
   } = useApp();
@@ -99,7 +99,12 @@ export function AdminPage() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showSitemapModal, setShowSitemapModal] = useState(false);
-  const [syncingArchive, setSyncingArchive] = useState(false);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
+  const [deleteAllProgress, setDeleteAllProgress] = useState<{
+    deleted: number;
+    total: number;
+  } | null>(null);
   const [newAdminEmailInput, setNewAdminEmailInput] = useState('');
   const [adminStoryFilter, setAdminStoryFilter] = useState('');
   const [adminStoriesVisibleCount, setAdminStoriesVisibleCount] = useState(50);
@@ -264,23 +269,39 @@ export function AdminPage() {
     }
   };
 
-  const handleSyncToFirebase = async () => {
-    setSyncingArchive(true);
+  const handleDeleteAllFromFirestore = async () => {
+    setDeletingAll(true);
+    setDeleteAllProgress({ deleted: 0, total: firestorePostsCount });
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const count = await syncArchiveToFirestore();
-      setStatusMessage(
-        `Synced ${count} stories, ${categories.length} categories, and ${collections.length} collections.`
-      );
+      const result = await deleteAllPostsFromFirestore((deleted, total) => {
+        setDeleteAllProgress({ deleted, total });
+      });
+      resetForm();
+      setConfirmDeleteAll(false);
+      if (result.deletedPosts === 0 && result.failed === 0) {
+        setStatusMessage(
+          'Firestore is already clean (0 stories found) and categories/collections were reset.'
+        );
+      } else {
+        setStatusMessage(
+          `Deleted ${result.deletedPosts} stor${
+            result.deletedPosts === 1 ? 'y' : 'ies'
+          } from Firestore and cleared all categories & collections.${
+            result.failed > 0 ? ` (${result.failed} failed)` : ''
+          }`
+        );
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : 'No database is connected yet.'
+          : 'Failed to delete all stories from Firestore.'
       );
     } finally {
-      setSyncingArchive(false);
+      setDeletingAll(false);
+      setDeleteAllProgress(null);
     }
   };
 
@@ -1148,7 +1169,7 @@ export function AdminPage() {
           <div className="lg:col-span-5 space-y-6">
             {/* Database & Admin Configuration Card */}
             <div className="p-5 rounded-2xl border border-slate-200 dark:border-[#1e2f52] bg-white dark:bg-[#111d38] space-y-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-950 dark:text-white">
                     Firestore Database &amp; Admin Configuration
@@ -1161,14 +1182,43 @@ export function AdminPage() {
                     DB: {firebaseConfig.firestoreDatabaseId}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={syncingArchive}
-                  onClick={handleSyncToFirebase}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#162544] dark:bg-blue-600 text-white hover:opacity-90 transition-opacity cursor-pointer shrink-0 disabled:opacity-50"
-                >
-                  {syncingArchive ? 'Syncing...' : 'Sync Archive'}
-                </button>
+                {confirmDeleteAll ? (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={deletingAll}
+                      onClick={handleDeleteAllFromFirestore}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {deletingAll
+                          ? deleteAllProgress && deleteAllProgress.total > 0
+                            ? `Deleting ${deleteAllProgress.deleted}/${deleteAllProgress.total}...`
+                            : 'Deleting...'
+                          : 'Confirm Delete All'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingAll}
+                      onClick={() => setConfirmDeleteAll(false)}
+                      className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#1e2f52] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#162544] cursor-pointer disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={deletingAll}
+                    onClick={() => setConfirmDeleteAll(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-300 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete All Stories</span>
+                  </button>
+                )}
               </div>
 
               <form onSubmit={handleAddAdminEmail} className="flex items-center gap-2">

@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import {
   buildSampleBulkJson,
   DEFAULT_FALLBACK_COVER_IMAGE,
@@ -9,8 +7,6 @@ import {
   sanitizeFirestoreDocId,
 } from './storyJsonParser.ts';
 import { VALIDATION_LIMITS } from '../types.ts';
-
-const rootDir = path.resolve(import.meta.dirname, '../..');
 
 test('parseStoriesJson handles 650+ stories including nested branches with unique valid Firestore IDs and fallback images', () => {
   const rawStories: any[] = [];
@@ -114,16 +110,35 @@ test('parseStoriesJson supports category-map objects, NDJSON, and sample JSON te
   assert.equal(ndjsonRes.stories.length, 2);
 });
 
-test('parseStoriesJson seamlessly parses existing slpornhub archive JSON format', async () => {
-  const archivePath = path.join(
-    rootDir,
-    'public/assets/aistudio/slpornhub_stories_aa269cb0.json'
-  );
-  const rawText = await fs.readFile(archivePath, 'utf8');
-  const result = parseStoriesJson(rawText);
+test('parseStoriesJson seamlessly parses WordPress-style archive JSON with ISO published timestamps', () => {
+  const archivePayload = {
+    source: 'https://archive.example.com/',
+    stories: [
+      {
+        id: '101',
+        title: 'සිංහල ආදර කතාව 1',
+        slug: 'sinhala-adara-kathawa-1',
+        category: 'වයිෆ් හෝ GF',
+        image: 'https://cdn.example.com/story-101.jpg',
+        content: 'පළමු ඡේදය මෙහි ඇත.\n\nදෙවන ඡේදය මෙහි ඇත.',
+        published: '2026-11-10T08:00:00.000Z',
+      },
+      {
+        id: '102',
+        title: 'සිංහල ආදර කතාව 2',
+        slug: 'sinhala-adara-kathawa-2',
+        category: 'අම්ම පුතා',
+        image: 'https://cdn.example.com/story-102.webp',
+        content: 'තෙවන ඡේදය මෙහි ඇත.\n\nසිව්වන ඡේදය මෙහි ඇත.',
+        published: '2026-11-11T09:30:00.000Z',
+      },
+    ],
+  };
 
-  assert.ok(result.stories.length >= 40, `Expected >= 40 stories, got ${result.stories.length}`);
-  assert.ok(result.storiesWithCustomImages > 0, 'Archive should detect custom cover images');
+  const result = parseStoriesJson(JSON.stringify(archivePayload));
+
+  assert.equal(result.stories.length, 2);
+  assert.equal(result.storiesWithCustomImages, 2);
   for (const s of result.stories) {
     assert.equal(s.published, true, 'ISO timestamp in "published" field must mark story as published');
     assert.ok(s.coverImage.startsWith('https://') || s.coverImage.startsWith('/'));

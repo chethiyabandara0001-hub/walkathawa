@@ -135,7 +135,12 @@ export function getTaxonomySlug(name) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .replace(/-{2,}/g, '-');
-  return romanized.slice(0, 60).replace(/-+$/g, '') || 'sinhala-wal-katha';
+  if (!romanized) return 'sinhala-wal-katha';
+  if (romanized.length <= 60) return romanized;
+  const sliced = romanized.slice(0, 60).replace(/-+$/g, '');
+  const lastHyphen = sliced.lastIndexOf('-');
+  if (lastHyphen >= 16) return sliced.slice(0, lastHyphen);
+  return sliced || 'sinhala-wal-katha';
 }
 
 function toIsoDate(value, fallback = DEFAULT_STATIC_LASTMOD) {

@@ -6,29 +6,53 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const srcWorkerPath = path.resolve(__dirname, '../public/_worker.js');
 const distWorkerPath = path.resolve(__dirname, '../dist/_worker.js');
 const redirectsFilePath = path.resolve(__dirname, '../public/_redirects');
+const legacyRedirectsJsonPath = path.resolve(__dirname, '../src/data/legacyRedirects.json');
 const prerenderedDataPath = path.resolve(__dirname, '../src/data/prerenderedData.json');
 
 async function run() {
   try {
     let workerCode = await fs.readFile(srcWorkerPath, 'utf8');
 
-    // 1. Parse 301 redirect rules from public/_redirects and inject into dist/_worker.js
+    // 1. Parse 301 redirect rules from src/data/legacyRedirects.json (full map) or public/_redirects fallback and inject into dist/_worker.js
     try {
-      const rawRedirects = await fs.readFile(redirectsFilePath, 'utf8');
       const redirects = {};
+      let loadedFromJson = false;
 
-      for (const line of rawRedirects.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith('#')) continue;
-        const parts = trimmed.split(/\s+/);
-        if (parts.length >= 2) {
-          const fromPath = parts[0];
-          const toPath = parts[1];
-          redirects[fromPath] = toPath;
-          try {
-            redirects[decodeURIComponent(fromPath)] = toPath;
-          } catch {
-            // ignore decode error
+      try {
+        const rawJson = await fs.readFile(legacyRedirectsJsonPath, 'utf8');
+        const parsedMap = JSON.parse(rawJson);
+        if (parsedMap && typeof parsedMap === 'object') {
+          for (const [fromPath, toPath] of Object.entries(parsedMap)) {
+            if (typeof fromPath === 'string' && typeof toPath === 'string') {
+              redirects[fromPath] = toPath;
+              try {
+                redirects[decodeURIComponent(fromPath)] = toPath;
+              } catch {
+                // ignore decode error
+              }
+            }
+          }
+          loadedFromJson = true;
+        }
+      } catch {
+        // fallback to public/_redirects below
+      }
+
+      if (!loadedFromJson) {
+        const rawRedirects = await fs.readFile(redirectsFilePath, 'utf8');
+        for (const line of rawRedirects.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith('#')) continue;
+          const parts = trimmed.split(/\s+/);
+          if (parts.length >= 2) {
+            const fromPath = parts[0];
+            const toPath = parts[1];
+            redirects[fromPath] = toPath;
+            try {
+              redirects[decodeURIComponent(fromPath)] = toPath;
+            } catch {
+              // ignore decode error
+            }
           }
         }
       }

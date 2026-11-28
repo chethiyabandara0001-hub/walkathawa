@@ -393,6 +393,8 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
       );
     }
     assert.match(botHtml, /<h1[\s>]/i, `Missing <h1> on ${route}`);
+    assert.ok(botHtml.includes('"idzone": 6113000'), `Missing popunder zone 6113000 on ${route}`);
+    assert.ok(botHtml.includes('data-zoneid="6113002"'), `Missing ad-provider zone 6113002 on ${route}`);
     assert.doesNotMatch(botHtml, /popunder-swap\.js/i);
     assert.doesNotMatch(botHtml, /Page Not Found — පිටුව හමු නොවීය/);
   }
@@ -420,6 +422,10 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
   assert.ok(
     dynamicHtml.includes('"keywords":"wal katha, sinhala wal katha, සිංහල වල් කතා"'),
     'Dynamic SSR story JSON-LD must include live Firestore /settings/seo keywords'
+  );
+  assert.ok(
+    dynamicHtml.includes('"idzone": 6113000') && dynamicHtml.includes('data-zoneid="6113002"'),
+    'Dynamic SSR story page must include popunder (6113000) and ad-provider (6113002)'
   );
 
   // 5. Nonexistent story returns genuine HTTP 404
@@ -491,6 +497,11 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
   );
   assert.equal(rAdmin.status, 200);
   assert.equal(rAdmin.headers.get('x-robots-tag'), 'noindex, nofollow');
+  const adminHtml = await rAdmin.text();
+  assert.ok(!adminHtml.includes('6113000'), 'Admin route must not include popunder zone 6113000');
+  assert.ok(!adminHtml.includes('6113002'), 'Admin route must not include ad-provider zone 6113002');
+  assert.ok(!adminHtml.includes('a.pemsrv.com'), 'Admin route must not include pemsrv popunder host');
+  assert.ok(!adminHtml.includes('a.magsrv.com'), 'Admin route must not include magsrv ad-provider host');
 });
 
 test('parseSeoKeywordsInput parses comma-separated Sinhala/English keywords cleanly and applies them to JSON-LD builders', () => {

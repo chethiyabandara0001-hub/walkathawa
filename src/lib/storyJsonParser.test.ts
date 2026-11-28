@@ -249,4 +249,52 @@ test('countStoryWords and parseStoriesJson minWordCount accurately skip stories 
   assert.match(res.skipped[1].reason, /99 words < 100 words min/);
 });
 
+test('parseStoriesJson and resolveEffectiveStoryTitle replace generic "Part 1" titles with the actual story name', () => {
+  const payload = {
+    stories: [
+      {
+        title: 'අම්මාගේ ආදරය',
+        category: 'අම්ම පුතා',
+        parts: [
+          {
+            title: 'Part 1',
+            story: 'Single-part story body inside a parts array.',
+          },
+        ],
+      },
+      {
+        title: 'ගෙදර රහස',
+        category: 'පවුලේ අන් අය සමග',
+        parts: [
+          {
+            title: 'Part 1',
+            story: 'First episode body.',
+          },
+          {
+            title: 'Part 2',
+            story: 'Second episode body.',
+          },
+        ],
+      },
+      {
+        title: 'Part 1',
+        story_name: 'නැන්දාගේ ගෙදර',
+        story: 'Flat story with story_name and generic Part 1 title.',
+      },
+    ],
+  };
+
+  const res = parseStoriesJson(payload);
+  assert.equal(res.stories.length, 4);
+  // Single-part nested story uses the story name directly instead of "Part 1"
+  assert.equal(res.stories[0].title, 'අම්මාගේ ආදරය');
+  assert.ok(!res.stories[0].slug.startsWith('part-1'), `Expected story-name slug, got ${res.stories[0].slug}`);
+  // Multi-part nested story prepends the story name to each part
+  assert.equal(res.stories[1].title, 'ගෙදර රහස — Part 1');
+  assert.equal(res.stories[2].title, 'ගෙදර රහස — Part 2');
+  // Flat story with story_name + Part 1 combines them
+  assert.equal(res.stories[3].title, 'නැන්දාගේ ගෙදර — Part 1');
+});
+
+
 

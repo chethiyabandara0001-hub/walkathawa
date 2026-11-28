@@ -16,6 +16,57 @@ export function countStoryWords(content: string): number {
   return clean.split(/\s+/).filter(Boolean).length;
 }
 
+const GENERIC_PART_TITLE_RE =
+  /^(?:(?:part|pt\.?|episode|ep\.?|chapter|ch\.?|section|sec\.?|branch|vol\.?|volume|book|story|kotasa|kotas|කොටස)\s*[-–—:#.]?\s*\d+(?:\s*[-–—(\[]?\s*(?:end|final|last|complete|අවසාන|අවසන්)[)\]]?)?|\d+\s*(?:වන\s*)?(?:කොටස|kotasa|part|episode|chapter)(?:\s*[-–—(\[]?\s*(?:end|final|last|complete|අවසාන|අවසන්)[)\]]?)?|#?\d{1,4}|(?:final|last|first)\s+(?:part|episode|chapter)|(?:පළමු|දෙවන|තෙවන|අවසන්|අවසාන)\s+කොටස)$/i;
+
+const FIRST_PART_ONLY_RE =
+  /^(?:(?:part|pt\.?|episode|ep\.?|chapter|ch\.?|section|sec\.?|branch|vol\.?|volume|book|kotasa|kotas|කොටස)\s*[-–—:#.]?\s*0*1(?:\s*[-–—(\[]?\s*(?:end|final|last|complete|අවසාන|අවසන්)[)\]]?)?|0*1\s*(?:වන\s*)?(?:කොටස|kotasa|part|episode|chapter)(?:\s*[-–—(\[]?\s*(?:end|final|last|complete|අවසාන|අවසන්)[)\]]?)?|#?0*1|first\s+(?:part|episode|chapter)|පළමු\s+කොටස)$/i;
+
+export function isGenericPartTitle(title: string): boolean {
+  const clean = String(title || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return true;
+  return GENERIC_PART_TITLE_RE.test(clean);
+}
+
+export function isFirstPartOnlyTitle(title: string): boolean {
+  const clean = String(title || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return true;
+  return FIRST_PART_ONLY_RE.test(clean);
+}
+
+export function resolveEffectiveStoryTitle(
+  rawTitle: string,
+  parentOrCollection?: string,
+  totalPartsInSeries?: number
+): string {
+  const title = String(rawTitle || '').replace(/\s+/g, ' ').trim();
+  const parent = String(parentOrCollection || '').replace(/\s+/g, ' ').trim();
+
+  if (!title) {
+    return parent || 'Untitled Story';
+  }
+
+  if (parent && isGenericPartTitle(title)) {
+    const lowerTitle = title.toLowerCase();
+    const lowerParent = parent.toLowerCase();
+    if (lowerTitle.includes(lowerParent)) {
+      return title;
+    }
+    if (totalPartsInSeries === 1 && isFirstPartOnlyTitle(title)) {
+      return parent;
+    }
+    return `${parent} — ${title}`;
+  }
+
+  return title;
+}
+
 export interface ParsedJsonStory {
   sourceIndex: number;
   sourcePath: string;
@@ -657,6 +708,12 @@ function extractCollection(
   const direct = readFirstNonEmptyString(obj, [
     'collection',
     'series',
+    'seriesTitle',
+    'series_title',
+    'seriesName',
+    'series_name',
+    'storyName',
+    'story_name',
     'story_branch',
     'storyBranch',
     'book',
@@ -848,6 +905,8 @@ export function parseStoriesJson(
     images: string[];
     baseOrigin: string;
     parentTitle?: string;
+    siblingCount?: number;
+    siblingIndex?: number;
     depth: number;
   }
 
@@ -904,12 +963,15 @@ export function parseStoriesJson(
 
     // Emit this node itself if it has story content (even if it also has child branches)
     if (nodeContent) {
-      const effectiveTitle = (
-        nodeTitle ||
-        (ctx.parentTitle
-          ? `${ctx.parentTitle} - Part ${sequenceCounter + 1}`
-          : `Story ${sequenceCounter + 1}`)
-      )
+      const parentName = (ctx.parentTitle || explicitCollection || '').trim();
+      const rawEffectiveTitle = nodeTitle
+        ? resolveEffectiveStoryTitle(nodeTitle, parentName, ctx.siblingCount)
+        : parentName
+        ? ctx.siblingCount === 1
+          ? parentName
+          : `${parentName} — Part ${(ctx.siblingIndex ?? sequenceCounter) + 1}`
+        : `Story ${sequenceCounter + 1}`;
+      const effectiveTitle = rawEffectiveTitle
         .trim()
         .slice(0, VALIDATION_LIMITS.POST_TITLE_MAX);
 
@@ -1007,6 +1069,7 @@ export function parseStoriesJson(
       const nextImages = ownImages.length > 0 ? ownImages : ctx.images;
 
       for (const branchGroup of childBranches) {
+        const groupSize = branchGroup.items.length;
         branchGroup.items.forEach((child, idx) => {
           visitNode(child, `${sourcePath}.${branchGroup.key}[${idx}]`, {
             category: nextCategory,
@@ -1014,6 +1077,8 @@ export function parseStoriesJson(
             images: nextImages,
             baseOrigin: nodeOrigin,
             parentTitle: nodeTitle || ctx.parentTitle,
+            siblingCount: groupSize,
+            siblingIndex: idx,
             depth: ctx.depth + 1,
           });
         });

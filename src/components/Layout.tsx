@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { getTaxonomySlug } from '../lib/slugs';
+import { SiteAdsManager, isAdminPathname } from './SiteAdsManager';
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -60,8 +61,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const isAdminRoute = isAdminPathname(location.pathname);
+
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#0a1124] text-slate-900 dark:text-slate-100 transition-colors duration-150">
+    <div
+      className={`min-h-screen flex flex-col bg-slate-50 dark:bg-[#0a1124] text-slate-900 dark:text-slate-100 transition-colors duration-150${
+        isAdminRoute ? ' msg-native-widget-item' : ''
+      }`}
+    >
+      <SiteAdsManager />
       {/* Top Bar: Logo at Top Left — Nav Links — Sidebar Icon at Top Right */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0d1730]/95 backdrop-blur border-b border-slate-200 dark:border-[#1e2f52]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">

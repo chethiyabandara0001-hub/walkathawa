@@ -33,6 +33,14 @@ function isAdminPath(pathname) {
   return clean === '/admin' || clean.startsWith('/admin/');
 }
 
+function stripSiteAdsFromHtml(html) {
+  if (!html) return html;
+  return html.replace(
+    /\s*<!--\s*SITE_ADS_START\s*-->[\s\S]*?<!--\s*SITE_ADS_END\s*-->/gi,
+    ''
+  );
+}
+
 function getIndexNowKey(env = {}) {
   return String(env.INDEXNOW_KEY || DEFAULT_INDEXNOW_KEY).trim();
 }
@@ -687,13 +695,23 @@ async function fetchDynamicFirestorePostBySlug(slug, env, fetchFn) {
     if (parseFirestoreField(fields.published) === false) return null;
 
     const id = String(docObj.name || '').split('/').pop() || slug;
-    const title = String(parseFirestoreField(fields.title) || '').trim();
-    if (!title) return null;
+    const rawTitle = String(parseFirestoreField(fields.title) || '').trim();
+    if (!rawTitle) return null;
     const postSlug = String(parseFirestoreField(fields.slug) || slug).trim();
     const content = String(parseFirestoreField(fields.content) || '').trim();
     const excerpt = String(parseFirestoreField(fields.excerpt) || '').trim();
     const category = String(parseFirestoreField(fields.category) || '').trim();
     const collectionName = String(parseFirestoreField(fields.collection) || '').trim();
+    const isGenericPart =
+      /^(?:(?:part|pt\.?|episode|ep\.?|chapter|ch\.?|section|sec\.?|branch|vol\.?|volume|book|story|kotasa|kotas|කොටස)\s*[-–—:#.]?\s*\d+(?:\s*[-–—(\[]?\s*(?:end|final|last|complete|අවසාන|අවසන්)[)\]]?)?|\d+\s*(?:වන\s*)?(?:කොටස|kotasa|part|episode|chapter)|#?\d{1,4}|(?:final|last|first)\s+(?:part|episode|chapter)|(?:පළමු|දෙවන|තෙවන|අවසන්|අවසාන)\s+කොටස)$/i.test(
+        rawTitle
+      );
+    const title =
+      collectionName &&
+      isGenericPart &&
+      !rawTitle.toLowerCase().includes(collectionName.toLowerCase())
+        ? `${collectionName} — ${rawTitle}`
+        : rawTitle;
     const images = parseFirestoreField(fields.images);
     const coverImage =
       String(parseFirestoreField(fields.coverImage) || '').trim() ||
@@ -937,7 +955,12 @@ function renderDynamicStoryHtml(shellHtml, post) {
   )}</p><div>${paragraphsHtml}</div></article></main>`;
 
   let html = shellHtml;
-  if (/<div id="root">[\s\S]*<\/div>\s*<\/body>/i.test(html)) {
+  if (/<div id="root">[\s\S]*?<\/div>(\s*<!--\s*SITE_ADS_START\s*-->)/i.test(html)) {
+    html = html.replace(
+      /<div id="root">[\s\S]*?<\/div>(\s*<!--\s*SITE_ADS_START\s*-->)/i,
+      `<div id="root">${rootContent}</div>$1`
+    );
+  } else if (/<div id="root">[\s\S]*<\/div>\s*<\/body>/i.test(html)) {
     html = html.replace(
       /<div id="root">[\s\S]*<\/div>(\s*<\/body>)/i,
       `<div id="root">${rootContent}</div>$1`
@@ -2097,19 +2120,27 @@ export default {
       if (env && env.ASSETS && typeof env.ASSETS.fetch === 'function') {
         const hasFileExtension = /\.[a-z0-9]{2,8}$/i.test(cleanPathname);
 
-        // Allow client-side /admin route to load SPA shell with 200 OK & noindex header
+        // Allow client-side /admin route to load SPA shell with 200 OK & noindex header (without popunder/ad scripts)
         if (isAdminPath(cleanPathname)) {
           const indexResp = await env.ASSETS.fetch(
             new Request(new URL('/index.html', url.origin).toString())
           );
           if (indexResp && indexResp.ok) {
-            return new Response(method === 'HEAD' ? null : indexResp.body, {
+            const adminHeaders = {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-cache',
+              'X-Robots-Tag': 'noindex, nofollow',
+            };
+            if (method === 'HEAD') {
+              return new Response(null, {
+                status: 200,
+                headers: adminHeaders,
+              });
+            }
+            const adminHtml = stripSiteAdsFromHtml(await indexResp.text());
+            return new Response(adminHtml, {
               status: 200,
-              headers: {
-                'Content-Type': 'text/html; charset=utf-8',
-                'Cache-Control': 'no-cache',
-                'X-Robots-Tag': 'noindex, nofollow',
-              },
+              headers: adminHeaders,
             });
           }
         }

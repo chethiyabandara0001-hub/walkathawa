@@ -57,6 +57,7 @@ import {
   DEFAULT_FALLBACK_COVER_IMAGE,
   MIN_STORY_WORDS,
   ParsedJsonStory,
+  resolveEffectiveStoryTitle,
   sanitizeFirestoreDocId,
 } from '../lib/storyJsonParser';
 import {
@@ -679,6 +680,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const unsub = onSnapshot(
       postsQuery,
       (snapshot) => {
+        const collectionCounts = new Map<string, number>();
+        for (const docSnap of snapshot.docs) {
+          const colKey = String(docSnap.data().collection || '')
+            .trim()
+            .toLowerCase();
+          if (colKey) {
+            collectionCounts.set(colKey, (collectionCounts.get(colKey) || 0) + 1);
+          }
+        }
+
         const mapped: StoryPost[] = snapshot.docs.map((docSnap) => {
           const data = docSnap.data();
           const cat = String(data.category || '').trim();
@@ -691,10 +702,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ? [ensureHttpsUrl(String(data.coverImage))]
             : [DEFAULT_FALLBACK_COVER_IMAGE];
           const slug = String(data.slug || docSnap.id).trim();
+          const rawTitle = String(data.title || 'Untitled Story').trim();
+          const colCount = col ? collectionCounts.get(col.toLowerCase()) : undefined;
+          const displayTitle = resolveEffectiveStoryTitle(rawTitle, col, colCount);
 
           return {
             id: docSnap.id,
-            title: String(data.title || 'Untitled Story'),
+            title: displayTitle,
             slug,
             canonicalSlug: data.canonicalSlug
               ? String(data.canonicalSlug)

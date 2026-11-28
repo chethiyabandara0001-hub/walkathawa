@@ -44,6 +44,7 @@ import {
   parseSeoKeywordsInput,
 } from '../lib/seo';
 import { getTaxonomySlug } from '../lib/slugs';
+import { countStoryWords, MIN_STORY_WORDS } from '../lib/storyJsonParser';
 
 export function AdminPage() {
   const {
@@ -63,6 +64,7 @@ export function AdminPage() {
     togglePublishPost,
     deletePost,
     deleteAllPostsFromFirestore,
+    deleteShortPostsFromFirestore,
     categories,
     collections,
     addCategory,
@@ -107,7 +109,16 @@ export function AdminPage() {
   } | null>(null);
   const [newAdminEmailInput, setNewAdminEmailInput] = useState('');
   const [adminStoryFilter, setAdminStoryFilter] = useState('');
+  const [adminStorySort, setAdminStorySort] = useState<'newest' | 'shortest'>('newest');
   const [adminStoriesVisibleCount, setAdminStoriesVisibleCount] = useState(50);
+  const [shortStoryMaxWords, setShortStoryMaxWords] = useState<number>(MIN_STORY_WORDS);
+  const [showShortPreview, setShowShortPreview] = useState(false);
+  const [confirmDeleteShort, setConfirmDeleteShort] = useState(false);
+  const [deletingShort, setDeletingShort] = useState(false);
+  const [deleteShortProgress, setDeleteShortProgress] = useState<{
+    deleted: number;
+    total: number;
+  } | null>(null);
   const [seoKeywordsInput, setSeoKeywordsInput] = useState(() =>
     seoKeywords.join(', ')
   );
@@ -302,6 +313,43 @@ export function AdminPage() {
     } finally {
       setDeletingAll(false);
       setDeleteAllProgress(null);
+    }
+  };
+
+  const handleDeleteShortFromFirestore = async () => {
+    const threshold = Math.max(1, Math.floor(Number(shortStoryMaxWords) || MIN_STORY_WORDS));
+    setDeletingShort(true);
+    setDeleteShortProgress({ deleted: 0, total: 0 });
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const result = await deleteShortPostsFromFirestore(threshold, (deleted, total) => {
+        setDeleteShortProgress({ deleted, total });
+      });
+      setConfirmDeleteShort(false);
+      setShowShortPreview(false);
+      if (result.deletedPosts === 0 && result.failed === 0) {
+        setStatusMessage(
+          `No stories found in Firestore with fewer than ${threshold} words.`
+        );
+      } else {
+        setStatusMessage(
+          `Removed ${result.deletedPosts} short stor${
+            result.deletedPosts === 1 ? 'y' : 'ies'
+          } (under ${threshold} words) from Firestore.${
+            result.failed > 0 ? ` (${result.failed} failed)` : ''
+          }`
+        );
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Failed to remove short stories from Firestore.'
+      );
+    } finally {
+      setDeletingShort(false);
+      setDeleteShortProgress(null);
     }
   };
 
@@ -1438,14 +1486,194 @@ export function AdminPage() {
 
             {/* All Stories List */}
             <div className="p-5 rounded-2xl border border-slate-200 dark:border-[#1e2f52] bg-white dark:bg-[#111d38] space-y-4">
+              {(() => {
+                const safeThreshold = Math.max(
+                  1,
+                  Math.floor(Number(shortStoryMaxWords) || MIN_STORY_WORDS)
+                );
+                const shortStories = allPostsForAdmin
+                  .map((p) => ({ post: p, words: countStoryWords(p.content) }))
+                  .filter((item) => item.words < safeThreshold)
+                  .sort((a, b) => a.words - b.words);
+
+                return (
+                  <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-900/50 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                          Remove Short Stories (&lt; {safeThreshold} Words)
+                        </h4>
+                        <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
+                          {shortStories.length > 0
+                            ? `${shortStories.length} stor${
+                                shortStories.length === 1 ? 'y' : 'ies'
+                              } under ${safeThreshold} words found in Firestore.`
+                            : `No stories under ${safeThreshold} words currently loaded.`}{' '}
+                          Stories under {MIN_STORY_WORDS} words are automatically hidden on the public site.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <label
+                          htmlFor="short-story-min-words"
+                          className="text-[11px] font-medium text-amber-900 dark:text-amber-200"
+                        >
+                          Min words:
+                        </label>
+                        <input
+                          id="short-story-min-words"
+                          type="number"
+                          min={1}
+                          max={5000}
+                          step={10}
+                          disabled={deletingShort}
+                          value={shortStoryMaxWords}
+                          onChange={(e) => {
+                            setShortStoryMaxWords(
+                              Math.max(1, Math.floor(Number(e.target.value) || 1))
+                            );
+                            setConfirmDeleteShort(false);
+                          }}
+                          className="w-20 px-2 py-1 text-xs rounded-lg bg-white dark:bg-[#0a1124] border border-amber-300 dark:border-amber-800/70 text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[50, 100, 150, 200, 300].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            disabled={deletingShort}
+                            onClick={() => {
+                              setShortStoryMaxWords(preset);
+                              setConfirmDeleteShort(false);
+                            }}
+                            className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                              safeThreshold === preset
+                                ? 'bg-amber-600 text-white'
+                                : 'bg-white dark:bg-[#111d38] border border-amber-200 dark:border-amber-900/50 text-amber-900 dark:text-amber-200 hover:border-amber-400'
+                            }`}
+                          >
+                            &lt; {preset}w
+                          </button>
+                        ))}
+                        {shortStories.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowShortPreview((v) => !v)}
+                            className="text-[11px] font-medium text-amber-800 dark:text-amber-300 hover:underline ml-1 cursor-pointer"
+                          >
+                            {showShortPreview
+                              ? 'Hide list'
+                              : `Preview (${shortStories.length})`}
+                          </button>
+                        )}
+                      </div>
+
+                      {confirmDeleteShort ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={deletingShort}
+                            onClick={handleDeleteShortFromFirestore}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>
+                              {deletingShort
+                                ? deleteShortProgress && deleteShortProgress.total > 0
+                                  ? `Deleting ${deleteShortProgress.deleted}/${deleteShortProgress.total}...`
+                                  : 'Deleting...'
+                                : `Confirm Delete (${shortStories.length})`}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingShort}
+                            onClick={() => setConfirmDeleteShort(false)}
+                            className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#1e2f52] bg-white dark:bg-[#111d38] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#162544] cursor-pointer disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={deletingShort}
+                          onClick={() => setConfirmDeleteShort(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>
+                            Delete Short Stories ({shortStories.length})
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {showShortPreview && shortStories.length > 0 && (
+                      <div className="max-h-40 overflow-y-auto rounded-lg border border-amber-200 dark:border-amber-900/50 bg-white dark:bg-[#0a1124] divide-y divide-slate-200 dark:divide-[#1e2f52]">
+                        {shortStories.slice(0, 50).map(({ post, words }) => (
+                          <div
+                            key={post.id}
+                            className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="truncate text-slate-800 dark:text-slate-200 font-medium">
+                              {post.title}
+                            </span>
+                            <span className="text-red-600 dark:text-red-400 font-mono tabular-nums shrink-0">
+                              {words} words
+                            </span>
+                          </div>
+                        ))}
+                        {shortStories.length > 50 && (
+                          <div className="px-2.5 py-1.5 text-[11px] text-slate-500">
+                            ...and {shortStories.length - 50} more short stories.
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div className="flex flex-col gap-2.5">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-950 dark:text-white">
-                    Manage Stories ({allPostsForAdmin.length} Total)
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Click Edit to modify or add images, or Delete to remove.
-                  </p>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-950 dark:text-white">
+                      Manage Stories ({allPostsForAdmin.length} Total)
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Click Edit to modify or add images, or Delete to remove.
+                    </p>
+                  </div>
+                  {allPostsForAdmin.length > 1 && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setAdminStorySort('newest')}
+                        className={`px-2 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                          adminStorySort === 'newest'
+                            ? 'bg-[#162544] dark:bg-blue-600 text-white'
+                            : 'bg-slate-100 dark:bg-[#0a1124] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Newest
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAdminStorySort('shortest')}
+                        className={`px-2 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                          adminStorySort === 'shortest'
+                            ? 'bg-[#162544] dark:bg-blue-600 text-white'
+                            : 'bg-slate-100 dark:bg-[#0a1124] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Shortest
+                      </button>
+                    </div>
+                  )}
                 </div>
                 {allPostsForAdmin.length > 0 && (
                   <div className="relative">
@@ -1470,7 +1698,7 @@ export function AdminPage() {
                 </div>
               ) : (() => {
                 const q = adminStoryFilter.trim().toLowerCase();
-                const filteredAdminStories = q
+                const filteredBase = q
                   ? allPostsForAdmin.filter(
                       (p) =>
                         p.title.toLowerCase().includes(q) ||
@@ -1479,6 +1707,13 @@ export function AdminPage() {
                         p.slug.toLowerCase().includes(q)
                     )
                   : allPostsForAdmin;
+                const filteredAdminStories =
+                  adminStorySort === 'shortest'
+                    ? [...filteredBase].sort(
+                        (a, b) =>
+                          countStoryWords(a.content) - countStoryWords(b.content)
+                      )
+                    : filteredBase;
                 const visibleAdminStories = filteredAdminStories.slice(
                   0,
                   adminStoriesVisibleCount
@@ -1489,6 +1724,8 @@ export function AdminPage() {
                     <div className="divide-y divide-slate-200 dark:divide-[#1e2f52] max-h-[520px] overflow-y-auto pr-1">
                       {visibleAdminStories.map((post) => {
                         const isCurrentlyEditing = editingPostId === post.id;
+                        const wordCount = countStoryWords(post.content);
+                        const isTooShort = wordCount < MIN_STORY_WORDS;
                         return (
                           <div
                             key={post.id}
@@ -1524,16 +1761,32 @@ export function AdminPage() {
                                   <span>·</span>
                                 </>
                               )}
+                              <span
+                                className={
+                                  isTooShort
+                                    ? 'text-red-600 dark:text-red-400 font-medium tabular-nums'
+                                    : 'tabular-nums'
+                                }
+                              >
+                                {wordCount.toLocaleString()} words
+                              </span>
+                              <span>·</span>
                               <span>{post.images.length} img</span>
                               <span>·</span>
                               <span
                                 className={
-                                  post.published !== false
+                                  isTooShort
+                                    ? 'text-amber-600 dark:text-amber-400 font-medium'
+                                    : post.published !== false
                                     ? 'text-emerald-600 dark:text-emerald-400 font-medium'
                                     : 'text-amber-600 dark:text-amber-400 font-medium'
                                 }
                               >
-                                {post.published !== false ? 'Published' : 'Draft'}
+                                {isTooShort
+                                  ? 'Hidden (<100w)'
+                                  : post.published !== false
+                                  ? 'Published'
+                                  : 'Draft'}
                               </span>
                             </div>
                           </div>

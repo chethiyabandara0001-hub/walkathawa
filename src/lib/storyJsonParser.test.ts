@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildSampleBulkJson,
+  countStoryWords,
   DEFAULT_FALLBACK_COVER_IMAGE,
+  MIN_STORY_WORDS,
   parseStoriesJson,
   sanitizeFirestoreDocId,
 } from './storyJsonParser.ts';
@@ -216,4 +218,35 @@ test('parseStoriesJson extracts images from diverse JSON keys, nested objects, r
     assert.equal(s.hasCustomImage, true);
   }
 });
+
+test('countStoryWords and parseStoriesJson minWordCount accurately skip stories under 100 words', () => {
+  assert.equal(MIN_STORY_WORDS, 100);
+  assert.equal(countStoryWords(''), 0);
+  assert.equal(countStoryWords('<p>සිංහල වල් කතාව</p>   <br/>  දෙවන ඡේදය'), 5);
+
+  const longSinhalaBody = Array.from({ length: 105 }, (_, i) => `වචනය${i + 1}`).join(' ');
+  const shortSinhalaBody = Array.from({ length: 42 }, (_, i) => `කෙටි${i + 1}`).join(' ');
+  const borderlineBody = Array.from({ length: 99 }, (_, i) => `වචන${i + 1}`).join(' ');
+  const exact100Body = Array.from({ length: 100 }, (_, i) => `සිංහල${i + 1}`).join(' ');
+
+  const res = parseStoriesJson(
+    {
+      stories: [
+        { title: 'Short Story', story: shortSinhalaBody, category: 'වෙනත්' },
+        { title: 'Borderline 99 Words', story: borderlineBody, category: 'වෙනත්' },
+        { title: 'Exact 100 Words', story: exact100Body, category: 'වෙනත්' },
+        { title: 'Long Story 105 Words', story: longSinhalaBody, category: 'වෙනත්' },
+      ],
+    },
+    { minWordCount: MIN_STORY_WORDS }
+  );
+
+  assert.equal(res.stories.length, 2);
+  assert.equal(res.skipped.length, 2);
+  assert.equal(res.stories[0].title, 'Exact 100 Words');
+  assert.equal(res.stories[1].title, 'Long Story 105 Words');
+  assert.match(res.skipped[0].reason, /42 words < 100 words min/);
+  assert.match(res.skipped[1].reason, /99 words < 100 words min/);
+});
+
 

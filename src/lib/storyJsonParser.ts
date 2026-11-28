@@ -5,6 +5,17 @@ import { deduplicateSlug, toRomanizedSlug } from './slugs';
 export const DEFAULT_FALLBACK_COVER_IMAGE =
   '/assets/aistudio/Untitled_Design_62137426.png';
 
+export const MIN_STORY_WORDS = 100;
+
+export function countStoryWords(content: string): number {
+  const clean = String(content || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim();
+  if (!clean) return 0;
+  return clean.split(/\s+/).filter(Boolean).length;
+}
+
 export interface ParsedJsonStory {
   sourceIndex: number;
   sourcePath: string;
@@ -36,6 +47,7 @@ export interface ParseStoriesJsonOptions {
   defaultCoverImage?: string;
   defaultPublished?: boolean;
   existingSlugs?: Iterable<string>;
+  minWordCount?: number;
 }
 
 export interface ParseStoriesJsonResult {
@@ -815,6 +827,7 @@ export function parseStoriesJson(
   const defaultCoverImage =
     (options.defaultCoverImage || DEFAULT_FALLBACK_COVER_IMAGE).trim();
   const defaultPublished = options.defaultPublished !== false;
+  const minWordCount = Math.max(0, Math.floor(Number(options.minWordCount) || 0));
 
   const stories: ParsedJsonStory[] = [];
   const skipped: SkippedJsonItem[] = [];
@@ -904,58 +917,67 @@ export function parseStoriesJson(
         .trim()
         .slice(0, VALIDATION_LIMITS.POST_CONTENT_MAX);
 
-      const rawExcerpt = readFirstNonEmptyString(node, [
-        'excerpt',
-        'summary',
-        'short_description',
-        'shortDescription',
-        'subtitle',
-      ]);
-      const cleanExcerpt = (
-        rawExcerpt || cleanContent.replace(/\s+/g, ' ').slice(0, 180)
-      ).slice(0, VALIDATION_LIMITS.POST_EXCERPT_MAX);
+      const wordCount = countStoryWords(cleanContent);
+      if (minWordCount > 0 && wordCount < minWordCount) {
+        skipped.push({
+          sourcePath,
+          reason: `Too short (${wordCount} word${wordCount === 1 ? '' : 's'} < ${minWordCount} words min) for "${effectiveTitle.slice(0, 50)}".`,
+          preview: effectiveTitle.slice(0, 60),
+        });
+      } else {
+        const rawExcerpt = readFirstNonEmptyString(node, [
+          'excerpt',
+          'summary',
+          'short_description',
+          'shortDescription',
+          'subtitle',
+        ]);
+        const cleanExcerpt = (
+          rawExcerpt || cleanContent.replace(/\s+/g, ' ').slice(0, 180)
+        ).slice(0, VALIDATION_LIMITS.POST_EXCERPT_MAX);
 
-      const rawSlug = readFirstNonEmptyString(node, ['slug']);
-      const slugSeed =
-        rawSlug && /^[a-z0-9-]+$/i.test(rawSlug) ? rawSlug : effectiveTitle;
-      const slug = deduplicateSlug(slugSeed, usedBatchSlugs, VALIDATION_LIMITS.POST_SLUG_MAX);
+        const rawSlug = readFirstNonEmptyString(node, ['slug']);
+        const slugSeed =
+          rawSlug && /^[a-z0-9-]+$/i.test(rawSlug) ? rawSlug : effectiveTitle;
+        const slug = deduplicateSlug(slugSeed, usedBatchSlugs, VALIDATION_LIMITS.POST_SLUG_MAX);
 
-      const externalId = readFirstNonEmptyString(node, ['id', '_id', 'storyId']);
+        const externalId = readFirstNonEmptyString(node, ['id', '_id', 'storyId']);
 
-      // Preserve input order with 1-second descending offsets if no explicit date is given
-      const { published, createdAt, updatedAt } = extractPublishAndDates(
-        node,
-        defaultPublished,
-        baseTimeMs - sequenceCounter * 1000
-      );
+        // Preserve input order with 1-second descending offsets if no explicit date is given
+        const { published, createdAt, updatedAt } = extractPublishAndDates(
+          node,
+          defaultPublished,
+          baseTimeMs - sequenceCounter * 1000
+        );
 
-      if (nodeCategory) detectedCategoriesSet.add(nodeCategory);
-      if (explicitCollection) detectedCollectionsSet.add(explicitCollection);
-      if (hasCustomImage) storiesWithCustomImages++;
+        if (nodeCategory) detectedCategoriesSet.add(nodeCategory);
+        if (explicitCollection) detectedCollectionsSet.add(explicitCollection);
+        if (hasCustomImage) storiesWithCustomImages++;
 
-      stories.push({
-        sourceIndex: sequenceCounter,
-        sourcePath,
-        externalId,
-        title: effectiveTitle,
-        slug,
-        excerpt: cleanExcerpt,
-        content: cleanContent,
-        category: nodeCategory,
-        collection: explicitCollection,
-        coverImage: nodeImages[0],
-        images: nodeImages,
-        hasCustomImage,
-        published,
-        createdAt,
-        updatedAt,
-        branchParent: ctx.parentTitle,
-      });
+        stories.push({
+          sourceIndex: sequenceCounter,
+          sourcePath,
+          externalId,
+          title: effectiveTitle,
+          slug,
+          excerpt: cleanExcerpt,
+          content: cleanContent,
+          category: nodeCategory,
+          collection: explicitCollection,
+          coverImage: nodeImages[0],
+          images: nodeImages,
+          hasCustomImage,
+          published,
+          createdAt,
+          updatedAt,
+          branchParent: ctx.parentTitle,
+        });
 
-      if (ctx.depth > 0) {
-        totalBranchesExpanded++;
+        if (ctx.depth > 0) {
+          totalBranchesExpanded++;
+        }
+        sequenceCounter++;
       }
-      sequenceCounter++;
     } else if (!isContainerOnlyNode) {
       skipped.push({
         sourcePath,

@@ -21,7 +21,9 @@ import {
 } from '../context/AppContext';
 import {
   buildSampleBulkJson,
+  countStoryWords,
   DEFAULT_FALLBACK_COVER_IMAGE,
+  MIN_STORY_WORDS,
   ParsedJsonStory,
   parseRawJsonText,
   parseStoriesJson,
@@ -69,6 +71,7 @@ export function BulkJsonUploader() {
     'keep' | 'publish' | 'draft'
   >('keep');
   const [mirrorImagesToStorage, setMirrorImagesToStorage] = useState(false);
+  const [minWordCount, setMinWordCount] = useState<number>(MIN_STORY_WORDS);
 
   // Preview table controls
   const [previewSearch, setPreviewSearch] = useState('');
@@ -113,6 +116,7 @@ export function BulkJsonUploader() {
         defaultCoverImage,
         defaultPublished: publishOverride !== 'draft',
         existingSlugs: seenSlugsAcrossFiles,
+        minWordCount,
       });
 
       formats.add(res.formatDetected);
@@ -169,6 +173,7 @@ export function BulkJsonUploader() {
     defaultCollection,
     defaultCoverImage,
     publishOverride,
+    minWordCount,
     existingSlugSet,
     existingTitleSet,
   ]);
@@ -523,7 +528,7 @@ export function BulkJsonUploader() {
               </div>
               <div className="p-3 rounded-lg bg-white dark:bg-[#111d38] border border-slate-200 dark:border-[#1e2f52]">
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Skipped (Invalid)
+                  Skipped (Short / Invalid)
                 </p>
                 <p className="text-lg font-bold text-slate-600 dark:text-slate-300 tabular-nums">
                   {parsedSummary.skipped.length}
@@ -680,6 +685,34 @@ export function BulkJsonUploader() {
               </select>
             </div>
 
+            <div>
+              <label
+                htmlFor="bulk-min-words"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Min Word Count (Skip Short Stories)
+              </label>
+              <input
+                id="bulk-min-words"
+                type="number"
+                min={0}
+                max={10000}
+                step={10}
+                disabled={importing}
+                value={minWordCount}
+                onChange={(e) => {
+                  const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                  setMinWordCount(val);
+                  setPreviewPage(1);
+                }}
+                placeholder="100"
+                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0a1124] border border-slate-200 dark:border-[#1e2f52] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500 tabular-nums"
+              />
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Automatically skips stories with fewer than {minWordCount} words (0 = keep all).
+              </p>
+            </div>
+
             <div className="flex items-end">
               <label className="flex items-center gap-2.5 w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0a1124] border border-slate-200 dark:border-[#1e2f52] text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
                 <input
@@ -728,7 +761,7 @@ export function BulkJsonUploader() {
                       <th className="py-2.5 px-3 font-medium">Story</th>
                       <th className="py-2.5 px-3 font-medium">Category</th>
                       <th className="py-2.5 px-3 font-medium">Collection / Branch</th>
-                      <th className="py-2.5 px-3 font-medium">Chars</th>
+                      <th className="py-2.5 px-3 font-medium">Words</th>
                       <th className="py-2.5 px-3 font-medium">Status</th>
                     </tr>
                   </thead>
@@ -790,7 +823,7 @@ export function BulkJsonUploader() {
                             {story.collection || '—'}
                           </td>
                           <td className="py-2 px-3 text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                            {story.content.length.toLocaleString()}
+                            {countStoryWords(story.content).toLocaleString()}
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap">
                             {exists ? (

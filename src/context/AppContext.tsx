@@ -53,7 +53,9 @@ import {
   toRomanizedSlug,
 } from '../lib/slugs';
 import {
+  countStoryWords,
   DEFAULT_FALLBACK_COVER_IMAGE,
+  MIN_STORY_WORDS,
   ParsedJsonStory,
   sanitizeFirestoreDocId,
 } from '../lib/storyJsonParser';
@@ -379,6 +381,10 @@ interface AppContextType {
   togglePublishPost: (post: StoryPost) => Promise<void>;
   deletePost: (postId: string) => Promise<void>;
   deleteAllPostsFromFirestore: (
+    onProgress?: (deleted: number, total: number) => void
+  ) => Promise<{ deletedPosts: number; failed: number }>;
+  deleteShortPostsFromFirestore: (
+    minWords: number,
     onProgress?: (deleted: number, total: number) => void
   ) => Promise<{ deletedPosts: number; failed: number }>;
   categories: string[];
@@ -767,7 +773,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [firestorePosts, deletedPostIds, initialArchiveSeeded]);
 
   const posts: StoryPost[] = useMemo(
-    () => allPostsForAdmin.filter((p) => p.published !== false),
+    () =>
+      allPostsForAdmin.filter(
+        (p) => p.published !== false && countStoryWords(p.content) >= MIN_STORY_WORDS
+      ),
     [allPostsForAdmin]
   );
 
@@ -1287,6 +1296,101 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return { deletedPosts, failed };
   };
 
+  const deleteShortPostsFromFirestore = async (
+    minWords: number,
+    onProgress?: (deleted: number, total: number) => void
+  ): Promise<{ deletedPosts: number; failed: number }> => {
+    const threshold = Math.max(1, Math.floor(Number(minWords) || MIN_STORY_WORDS));
+    const targetIds = new Set<string>();
+    const imagesToDelete = new Set<string>();
+
+    for (const p of firestorePosts) {
+      if (countStoryWords(p.content) < threshold) {
+        targetIds.add(p.id);
+        if (Array.isArray(p.images)) {
+          for (const u of p.images) {
+            if (u) imagesToDelete.add(u);
+          }
+        }
+      }
+    }
+
+    try {
+      const snap = await getDocs(collection(db, 'posts'));
+      snap.forEach((docSnap) => {
+        const data = docSnap.data();
+        const content = typeof data.content === 'string' ? data.content : '';
+        if (countStoryWords(content) < threshold) {
+          targetIds.add(docSnap.id);
+          if (Array.isArray(data.images)) {
+            for (const u of data.images) {
+              if (typeof u === 'string' && u) imagesToDelete.add(u);
+            }
+          }
+        }
+      });
+    } catch (error) {
+      const quotaMsg = getQuotaExceededHelpMessage(error);
+      if (quotaMsg) throw new Error(quotaMsg);
+      handleFirestoreError(error, OperationType.LIST, 'posts');
+    }
+
+    const idsToDelete = Array.from(targetIds);
+    const total = idsToDelete.length;
+    let deletedPosts = 0;
+    let failed = 0;
+    const BATCH_SIZE = 150;
+    const deletedIdSet = new Set<string>();
+
+    onProgress?.(0, total);
+
+    for (let i = 0; i < idsToDelete.length; i += BATCH_SIZE) {
+      const chunk = idsToDelete.slice(i, i + BATCH_SIZE);
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, 'posts', id));
+      }
+
+      try {
+        await batch.commit();
+        deletedPosts += chunk.length;
+        for (const id of chunk) deletedIdSet.add(id);
+      } catch (batchErr) {
+        const quotaMsg = getQuotaExceededHelpMessage(batchErr);
+        if (quotaMsg) throw new Error(quotaMsg);
+
+        for (const id of chunk) {
+          try {
+            await deleteDoc(doc(db, 'posts', id));
+            deletedPosts++;
+            deletedIdSet.add(id);
+          } catch (singleErr) {
+            const singleQuotaMsg = getQuotaExceededHelpMessage(singleErr);
+            if (singleQuotaMsg) throw new Error(singleQuotaMsg);
+            failed++;
+          }
+        }
+      }
+
+      onProgress?.(deletedPosts, total);
+    }
+
+    if (deletedIdSet.size > 0) {
+      setFirestorePosts((prev) => prev.filter((p) => !deletedIdSet.has(p.id)));
+    }
+
+    // Best-effort cleanup of R2 images belonging to removed short stories
+    for (const imgUrl of imagesToDelete) {
+      try {
+        await deleteImageFromR2(imgUrl);
+      } catch {
+        // non-fatal cleanup error
+      }
+    }
+
+    return { deletedPosts, failed };
+  };
+
   const syncArchiveToFirestore = async (): Promise<number> => {
     const existingIds = new Set(firestorePosts.map((p) => p.id));
     const deletedSet = new Set(deletedPostIds);
@@ -1736,6 +1840,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         togglePublishPost,
         deletePost,
         deleteAllPostsFromFirestore,
+        deleteShortPostsFromFirestore,
         categories,
         collections,
         resolveCategoryFromParam,

@@ -782,7 +782,9 @@ async function fetchLiveSiteSeoKeywords(env, fetchFn) {
       cachedSeoKeywordsAt = now;
       return [];
     }
-    const listVal = parseFirestoreField(fields.seoKeywords);
+    const listVal =
+      parseFirestoreField(fields.keywords) ||
+      parseFirestoreField(fields.seoKeywords);
     const textVal = parseFirestoreField(fields.rawKeywordsText);
     const parsed = parseWorkerSeoKeywords(
       Array.isArray(listVal) && listVal.length > 0 ? listVal : textVal

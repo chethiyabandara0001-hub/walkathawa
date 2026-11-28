@@ -142,7 +142,7 @@ service cloud.firestore {
     function isValidSeoSettings(data) {
       return data.keys().hasAll(['keywords', 'updatedAt']) &&
         data.keys().hasOnly(['keywords', 'updatedAt', 'updatedBy']) &&
-        isValidStringList(data.keywords, 0, 60, 100) &&
+        isValidStringList(data.keywords, 0, 150, 100) &&
         isValidOptionalString(data, 'updatedBy', 254) &&
         data.updatedAt is timestamp;
     }
@@ -274,7 +274,9 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'keywords',
             'updatedAt',
-            'updatedBy'
+            'updatedBy',
+            'seoKeywords',
+            'rawKeywordsText'
           ])
         );
 

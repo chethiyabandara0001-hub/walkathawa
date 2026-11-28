@@ -185,7 +185,7 @@
       "properties": {
         "keywords": {
           "type": "array",
-          "description": "Bounded list of site-wide SEO keyword phrases (max 60)."
+          "description": "Bounded list of site-wide SEO keyword phrases (max 150)."
         },
         "updatedAt": {
           "type": "string",

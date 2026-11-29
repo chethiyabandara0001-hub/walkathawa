@@ -328,9 +328,11 @@ export async function fetchLiveFirestoreSitemapData(firebaseConfig, fetchFn = fe
     .join('&');
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
+  const timer = setTimeout(() => controller.abort(), 10000);
 
   try {
+    // Omit `select` projection when filtering on `published == true` so Firestore
+    // uses its automatic single-field index instead of failing with FAILED_PRECONDITION.
     const queryBody = JSON.stringify({
       structuredQuery: {
         from: [{ collectionId: 'posts' }],
@@ -340,17 +342,6 @@ export async function fetchLiveFirestoreSitemapData(firebaseConfig, fetchFn = fe
             op: 'EQUAL',
             value: { booleanValue: true },
           },
-        },
-        select: {
-          fields: [
-            { fieldPath: 'slug' },
-            { fieldPath: 'title' },
-            { fieldPath: 'category' },
-            { fieldPath: 'collection' },
-            { fieldPath: 'published' },
-            { fieldPath: 'createdAt' },
-            { fieldPath: 'updatedAt' },
-          ],
         },
         limit: 5000,
       },

@@ -504,9 +504,13 @@ async function fetchLiveFirestoreSitemap(env, fetchFn) {
     .join('&');
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
+  const timer = setTimeout(() => controller.abort(), 10000);
 
   try {
+    // Do NOT include `select` (field projection) with `where` in Firestore REST runQuery:
+    // combining `select` + `where` requires a custom multi-field composite index and fails
+    // with 400 FAILED_PRECONDITION. Querying with only `where: published == true` uses
+    // Firestore's automatic single-field index and satisfies firestore.rules `allow list`.
     const queryBody = JSON.stringify({
       structuredQuery: {
         from: [{ collectionId: 'posts' }],
@@ -516,17 +520,6 @@ async function fetchLiveFirestoreSitemap(env, fetchFn) {
             op: 'EQUAL',
             value: { booleanValue: true },
           },
-        },
-        select: {
-          fields: [
-            { fieldPath: 'slug' },
-            { fieldPath: 'title' },
-            { fieldPath: 'category' },
-            { fieldPath: 'collection' },
-            { fieldPath: 'published' },
-            { fieldPath: 'createdAt' },
-            { fieldPath: 'updatedAt' },
-          ],
         },
         limit: 5000,
       },
@@ -2118,13 +2111,8 @@ export default {
           }
         }
 
-        const xmlHeaders = {
-          'Content-Type': 'application/xml; charset=utf-8',
-          'Cache-Control': 'public, max-age=3600, s-maxage=3600',
-          'Access-Control-Allow-Origin': '*',
-        };
-
-        let xmlBody = await fetchLiveFirestoreSitemap(env, fetchFn);
+        const liveXmlBody = await fetchLiveFirestoreSitemap(env, fetchFn);
+        let xmlBody = liveXmlBody;
         if (!xmlBody && env && env.ASSETS && typeof env.ASSETS.fetch === 'function') {
           const staticResp = await env.ASSETS.fetch(
             new Request(new URL('/sitemap.xml', url.origin).toString())
@@ -2137,8 +2125,17 @@ export default {
           xmlBody = buildSitemapXmlFromDataset(STATIC_ARCHIVE_INDEX);
         }
 
+        const isLiveSitemap = Boolean(liveXmlBody);
+        const xmlHeaders = {
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Cache-Control': isLiveSitemap
+            ? 'public, max-age=21600, s-maxage=21600'
+            : 'public, max-age=60, s-maxage=60',
+          'Access-Control-Allow-Origin': '*',
+        };
+
         const response = new Response(xmlBody, { status: 200, headers: xmlHeaders });
-        if (edgeCache) {
+        if (edgeCache && isLiveSitemap) {
           const putPromise = edgeCache.put(cacheKey, response.clone()).catch(() => {});
           if (ctx && typeof ctx.waitUntil === 'function') {
             ctx.waitUntil(putPromise);

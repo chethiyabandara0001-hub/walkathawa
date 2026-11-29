@@ -247,7 +247,41 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
     },
   };
 
-  const mockFirestoreFetch = async (url: string) => {
+  const mockFirestoreFetch = async (url: string, init?: RequestInit) => {
+    if (url.includes(':runQuery')) {
+      const bodyObj = init?.body ? JSON.parse(String(init.body)) : {};
+      assert.equal(
+        bodyObj?.structuredQuery?.select,
+        undefined,
+        'Firestore runQuery must NOT send select projection with where filter (requires composite index)'
+      );
+      const bodyStr = JSON.stringify(bodyObj);
+      if (bodyStr.includes('nonexistent-story-does-not-exist')) {
+        return new Response(JSON.stringify([{ readTime: '2026-11-28T00:00:00Z' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            document: {
+              name: 'projects/test/databases/(default)/documents/posts/live-new-story',
+              fields: {
+                title: { stringValue: 'නව සිංහල කතාව' },
+                slug: { stringValue: 'live-new-story' },
+                category: { stringValue: 'අම්ම පුතා' },
+                collection: { stringValue: 'රහස් කතා' },
+                published: { booleanValue: true },
+                createdAt: { timestampValue: '2026-11-19T08:00:00.000Z' },
+                updatedAt: { timestampValue: '2026-11-19T08:00:00.000Z' },
+              },
+            },
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
     if (url.includes('/documents/posts/live-new-story')) {
       return new Response(
         JSON.stringify({

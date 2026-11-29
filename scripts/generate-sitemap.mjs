@@ -2,8 +2,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildRobotsTxt } from '../api/robots.js';
+import {
+  buildSitemapXmlFromDataset,
+  fetchLiveFirestoreSitemapData,
+} from '../api/sitemap.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
 const publicDir = path.resolve(__dirname, '../public');
 const dataFilePath = path.resolve(__dirname, '../src/data/prerenderedData.json');
 const dataDir = path.dirname(dataFilePath);
@@ -18,25 +23,18 @@ function escapeXml(unsafe) {
     .replace(/'/g, '&apos;');
 }
 
-function renderUrlsetXml(entries) {
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${entries
-  .map(
-    (item) => `  <url>
-    <loc>${escapeXml(item.loc)}</loc>
-    <lastmod>${escapeXml(item.lastmod)}</lastmod>
-    <changefreq>${item.changefreq}</changefreq>
-    <priority>${item.priority}</priority>
-  </url>`
-  )
-  .join('\n')}
-</urlset>`;
+async function loadFirebaseConfig() {
+  try {
+    const raw = await fs.readFile(path.join(rootDir, 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed?.projectId && parsed?.apiKey) return parsed;
+  } catch {
+    // ignore missing config
+  }
+  return null;
 }
 
 async function generateSeoDataAndSitemap() {
-  const defaultStaticLastmod = '2026-11-28';
-
   // Keep project files free of hardcoded/baked-in stories.
   // All stories live exclusively in Firestore and are served dynamically by React & dist/_worker.js.
   const prerenderPayload = {
@@ -48,29 +46,41 @@ async function generateSeoDataAndSitemap() {
   await fs.mkdir(path.dirname(dataFilePath), { recursive: true });
   await fs.writeFile(dataFilePath, JSON.stringify(prerenderPayload, null, 2), 'utf8');
 
-  const staticEntries = [
-    { loc: `${ORIGIN}/`, lastmod: defaultStaticLastmod, changefreq: 'daily', priority: '1.0' },
-    { loc: `${ORIGIN}/posts`, lastmod: defaultStaticLastmod, changefreq: 'daily', priority: '0.9' },
-    { loc: `${ORIGIN}/categories`, lastmod: defaultStaticLastmod, changefreq: 'daily', priority: '0.8' },
-    { loc: `${ORIGIN}/collections`, lastmod: defaultStaticLastmod, changefreq: 'daily', priority: '0.8' },
-    { loc: `${ORIGIN}/about`, lastmod: defaultStaticLastmod, changefreq: 'monthly', priority: '0.5' },
-    { loc: `${ORIGIN}/contact`, lastmod: defaultStaticLastmod, changefreq: 'monthly', priority: '0.5' },
-    { loc: `${ORIGIN}/privacy-policy`, lastmod: defaultStaticLastmod, changefreq: 'monthly', priority: '0.4' },
-    {
-      loc: `${ORIGIN}/terms-and-conditions`,
-      lastmod: defaultStaticLastmod,
-      changefreq: 'monthly',
-      priority: '0.4',
-    },
-  ];
+  // Attempt live Firestore fetch at build time to populate public/sitemap.xml with all live
+  // story, category, collection, and paginated archive URLs (gracefully falls back to core pages + category hubs)
+  let livePosts = [];
+  let liveCategories = [];
+  let liveCollections = [];
 
-  // Base static sitemap.xml (dist/_worker.js dynamically merges all published Firestore stories at runtime)
+  try {
+    const fbConfig = await loadFirebaseConfig();
+    if (fbConfig) {
+      const liveData = await fetchLiveFirestoreSitemapData(fbConfig);
+      if (liveData) {
+        const deletedSet = new Set(liveData.deletedPostIds || []);
+        livePosts = (liveData.posts || []).filter(
+          (p) => p && p.published !== false && !deletedSet.has(p.id)
+        );
+        liveCategories = liveData.categories || [];
+        liveCollections = liveData.collections || [];
+      }
+    }
+  } catch {
+    // Graceful fallback when offline or rate-limited
+  }
+
+  const sitemapXml = buildSitemapXmlFromDataset({
+    posts: livePosts,
+    categories: liveCategories,
+    collections: liveCollections,
+    origin: ORIGIN,
+    includeDefaultCategories: true,
+  });
+
+  const urlCount = (sitemapXml.match(/<url>/g) || []).length;
+
   await fs.mkdir(publicDir, { recursive: true });
-  await fs.writeFile(
-    path.join(publicDir, 'sitemap.xml'),
-    renderUrlsetXml(staticEntries),
-    'utf8'
-  );
+  await fs.writeFile(path.join(publicDir, 'sitemap.xml'), sitemapXml, 'utf8');
 
   // Generate public/robots.txt
   const robots = buildRobotsTxt();
@@ -129,6 +139,22 @@ async function generateSeoDataAndSitemap() {
 
   // Clean base public/rss.xml (dist/_worker.js serves live Firestore stories at runtime)
   const rssLastBuild = new Date().toUTCString();
+  const rssItemsXml = livePosts
+    .slice(0, 50)
+    .map((p) => {
+      const link = `${ORIGIN}/posts/${p.slug}`;
+      const pubDate = p.createdAt ? new Date(p.createdAt).toUTCString() : rssLastBuild;
+      const catTag = p.category ? `\n      <category>${escapeXml(p.category)}</category>` : '';
+      return `    <item>
+      <title>${escapeXml(p.title || p.slug)}</title>
+      <link>${escapeXml(link)}</link>
+      <guid isPermaLink="true">${escapeXml(link)}</guid>
+      <pubDate>${escapeXml(pubDate)}</pubDate>
+      <description>${escapeXml(p.title || p.slug)}</description>${catTag}
+    </item>`;
+    })
+    .join('\n');
+
   const rssXml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
@@ -137,13 +163,15 @@ async function generateSeoDataAndSitemap() {
     <description>දිනපතා අලුත් වන සිංහල වල් කතා සහ වැල කතා. Latest Sinhala Wal Katha stories on Wal Kathawa.</description>
     <language>si-LK</language>
     <lastBuildDate>${escapeXml(rssLastBuild)}</lastBuildDate>
-    <atom:link href="${ORIGIN}/rss.xml" rel="self" type="application/rss+xml" />
+    <atom:link href="${ORIGIN}/rss.xml" rel="self" type="application/rss+xml" />${
+      rssItemsXml ? `\n${rssItemsXml}` : ''
+    }
   </channel>
 </rss>`;
   await fs.writeFile(path.join(publicDir, 'rss.xml'), rssXml, 'utf8');
 
   console.log(
-    `Prepared clean static SEO files (0 baked-in stories, sitemap.xml: ${staticEntries.length} core URLs, rss.xml, robots.txt, _redirects: ${staticRedirectPairs.size} rules).`
+    `Prepared SEO files (sitemap.xml: ${urlCount} URLs including ${livePosts.length} live stories, rss.xml, robots.txt, _redirects: ${staticRedirectPairs.size} rules).`
   );
 }
 

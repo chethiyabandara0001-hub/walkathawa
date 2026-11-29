@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 
 declare global {
@@ -44,18 +44,24 @@ export function isAdminPathname(pathname: string): boolean {
 export function SiteAdsManager() {
   const location = useLocation();
   const isAdmin = isAdminPathname(location.pathname);
+  const lastServedPathRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
     if (isAdmin) {
-      // Remove/hide any ad-provider zone element while on /admin
+      // Mark body with ExoClick's native-ad exclusion class so clicks anywhere on /admin never fire a popunder
+      document.body.classList.add('msg-native-widget-item');
+      // Remove any ad-provider zone elements while on /admin
       const zoneNodes = document.querySelectorAll(
         `ins.${AD_PROVIDER_CLASS}[data-zoneid="${AD_PROVIDER_ZONE_ID}"]`
       );
       zoneNodes.forEach((node) => node.remove());
+      lastServedPathRef.current = null;
       return;
     }
+
+    document.body.classList.remove('msg-native-widget-item');
 
     // 1. Activate or refresh Popunder (zone 6113000) for current story/public route
     if (typeof window.__walkathawaInitPopunder === 'function') {
@@ -74,7 +80,7 @@ export function SiteAdsManager() {
       document.body.appendChild(script);
     }
 
-    // 2. Ensure AdProvider script & zone (6113002) are active on non-admin routes
+    // 2. Ensure AdProvider script & zone (6113002) are active on every story & non-admin route
     const existingScript = document.querySelector(
       `script[src="${AD_PROVIDER_SRC}"]`
     );
@@ -86,16 +92,32 @@ export function SiteAdsManager() {
       document.body.appendChild(adScript);
     }
 
-    const existingZone = document.querySelector(
+    const existingZones = document.querySelectorAll(
       `ins.${AD_PROVIDER_CLASS}[data-zoneid="${AD_PROVIDER_ZONE_ID}"]`
     );
-    if (!existingZone) {
+
+    const isInitialPublicMount = lastServedPathRef.current === null;
+    const isRouteChange =
+      lastServedPathRef.current !== null &&
+      lastServedPathRef.current !== location.pathname;
+
+    if (existingZones.length === 0) {
+      const ins = document.createElement('ins');
+      ins.className = AD_PROVIDER_CLASS;
+      ins.setAttribute('data-zoneid', AD_PROVIDER_ZONE_ID);
+      document.body.appendChild(ins);
+      (window.AdProvider = window.AdProvider || []).push({ serve: {} });
+    } else if (!isInitialPublicMount && isRouteChange) {
+      // Refresh zone slot on SPA navigation to a new story or public page
+      existingZones.forEach((node) => node.remove());
       const ins = document.createElement('ins');
       ins.className = AD_PROVIDER_CLASS;
       ins.setAttribute('data-zoneid', AD_PROVIDER_ZONE_ID);
       document.body.appendChild(ins);
       (window.AdProvider = window.AdProvider || []).push({ serve: {} });
     }
+
+    lastServedPathRef.current = location.pathname;
   }, [isAdmin, location.pathname]);
 
   return null;

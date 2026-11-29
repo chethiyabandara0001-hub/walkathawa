@@ -10,7 +10,18 @@ const REDIRECT_SOURCE_HOSTS = new Set([
   'www.walkathawa.site',
 ]);
 const DEFAULT_IMAGE = `${SITE_ORIGIN}/assets/aistudio/Untitled_Design_62137426.png`;
-const DEFAULT_STATIC_LASTMOD = '2026-10-30';
+const DEFAULT_STATIC_LASTMOD = '2026-11-28';
+const SITEMAP_POSTS_PER_PAGE = 30;
+const DEFAULT_SINHALA_CATEGORIES = [
+  'අම්ම පුතා',
+  'වයිෆ් හෝ GF',
+  'සහෝදර/සහෝදරී',
+  'තාත්ත දුව',
+  'පවුලේ අන් අය සමග',
+  'සම ලිංගික',
+  'වැඩිමහල් බාල',
+  'වෙනත්',
+];
 const LEGACY_SEED_POST_IDS = new Set([
   'seed-1',
   'seed-2',
@@ -358,6 +369,9 @@ function getFirestoreRestBase(env = {}) {
 
 function buildSitemapXmlFromDataset({ posts = [], categories = [], collections = [] }) {
   const publishedPosts = posts.filter((p) => p && p.published !== false && p.slug);
+  const canonicalPosts = publishedPosts.filter(
+    (p) => !p.canonicalSlug || p.canonicalSlug === p.slug
+  );
   const latestPostLastmod =
     publishedPosts.length > 0
       ? publishedPosts
@@ -379,8 +393,27 @@ function buildSitemapXmlFromDataset({ posts = [], categories = [], collections =
 
   const seenLocs = new Set(entries.map((e) => e.loc));
 
+  const totalArchivePages = Math.max(
+    1,
+    Math.ceil(canonicalPosts.length / SITEMAP_POSTS_PER_PAGE)
+  );
+  for (let pageNum = 2; pageNum <= totalArchivePages; pageNum++) {
+    for (const basePath of ['/', '/posts']) {
+      const loc = `${SITE_ORIGIN}${basePath}?page=${pageNum}`;
+      if (seenLocs.has(loc)) continue;
+      seenLocs.add(loc);
+      entries.push({
+        loc,
+        lastmod: latestPostLastmod,
+        changefreq: 'daily',
+        priority: '0.7',
+      });
+    }
+  }
+
   const mergedCategories = Array.from(
     new Set([
+      ...DEFAULT_SINHALA_CATEGORIES,
       ...categories.map((c) => String(c || '').trim()).filter(Boolean),
       ...publishedPosts.map((p) => String(p.category || '').trim()).filter(Boolean),
     ])
@@ -427,8 +460,7 @@ function buildSitemapXmlFromDataset({ posts = [], categories = [], collections =
     entries.push({ loc, lastmod: colLastmod, changefreq: 'daily', priority: '0.8' });
   }
 
-  for (const post of publishedPosts) {
-    if (post.canonicalSlug && post.canonicalSlug !== post.slug) continue;
+  for (const post of canonicalPosts) {
     const loc = `${SITE_ORIGIN}/posts/${post.slug}`;
     if (seenLocs.has(loc)) continue;
     seenLocs.add(loc);
@@ -496,7 +528,7 @@ async function fetchLiveFirestoreSitemap(env, fetchFn) {
             { fieldPath: 'updatedAt' },
           ],
         },
-        limit: 2000,
+        limit: 5000,
       },
     });
 
@@ -533,7 +565,7 @@ async function fetchLiveFirestoreSitemap(env, fetchFn) {
       }
 
       let pageLoops = 0;
-      while (pageJson.nextPageToken && pageLoops < 10) {
+      while (pageJson.nextPageToken && pageLoops < 40) {
         pageLoops++;
         const nextResp = await fetchFn(
           `${fb.base}/posts?pageSize=300&pageToken=${encodeURIComponent(
@@ -2069,7 +2101,11 @@ export default {
         return rssResp;
       }
 
-      // 6. Dynamic edge-cached /sitemap.xml synchronized with Firestore
+      // 6. Dynamic edge-cached /sitemap.xml synchronized with Firestore (also redirect legacy /sitemap_index.xml -> /sitemap.xml)
+      if (cleanPathname === '/sitemap_index.xml' || cleanPathname === '/sitemap-index.xml') {
+        return Response.redirect(`${SITE_ORIGIN}/sitemap.xml`, 301);
+      }
+
       if (cleanPathname === '/sitemap.xml') {
         const cacheKey = new Request(`${SITE_ORIGIN}/sitemap.xml`, { method: 'GET' });
         if (edgeCache) {
@@ -2084,7 +2120,7 @@ export default {
 
         const xmlHeaders = {
           'Content-Type': 'application/xml; charset=utf-8',
-          'Cache-Control': 'public, max-age=300, s-maxage=300',
+          'Cache-Control': 'public, max-age=3600, s-maxage=3600',
           'Access-Control-Allow-Origin': '*',
         };
 

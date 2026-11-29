@@ -136,6 +136,8 @@ window.document.querySelectorAll||(document.querySelectorAll=document.body.query
 
     if (!isAdminRoute()) {
         window.__walkathawaInitPopunder();
+    } else if (document.body) {
+        document.body.classList.add('msg-native-widget-item');
     }
 })();
 </script>

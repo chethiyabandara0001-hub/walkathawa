@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ORIGIN = 'https://walkathawa.com';
-const DEFAULT_STATIC_LASTMOD = '2026-10-30';
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_STATIC_LASTMOD = '2026-11-28';
+const CACHE_TTL_MS = 60 * 60 * 1000;
+const POSTS_PER_PAGE = 30;
 const LEGACY_SEED_POST_IDS = new Set([
   'seed-1',
   'seed-2',
@@ -33,7 +34,7 @@ function escapeXml(unsafe) {
     .replace(/'/g, '&apos;');
 }
 
-const KNOWN_TAXONOMY_SLUGS = {
+export const KNOWN_TAXONOMY_SLUGS = {
   'අම්ම පුතා': 'amma-putha',
   'වයිෆ් හෝ gf': 'wife-ho-gf',
   'සහෝදර/සහෝදරී': 'sahodara-sahodari',
@@ -43,6 +44,17 @@ const KNOWN_TAXONOMY_SLUGS = {
   'වැඩිමහල් බාල': 'wadimahal-bala',
   'වෙනත්': 'wenath',
 };
+
+const DEFAULT_SINHALA_CATEGORIES = [
+  'අම්ම පුතා',
+  'වයිෆ් හෝ GF',
+  'සහෝදර/සහෝදරී',
+  'තාත්ත දුව',
+  'පවුලේ අන් අය සමග',
+  'සම ලිංගික',
+  'වැඩිමහල් බාල',
+  'වෙනත්',
+];
 
 const SINHALA_INDEPENDENT_VOWELS = {
   අ: 'a', ආ: 'aa', ඇ: 'ae', ඈ: 'aae', ඉ: 'i', ඊ: 'ii', උ: 'u', ඌ: 'uu',
@@ -169,8 +181,12 @@ export function buildSitemapXmlFromDataset({
   categories = [],
   collections = [],
   origin = ORIGIN,
+  includeDefaultCategories = true,
 }) {
   const publishedPosts = posts.filter((p) => p && p.published !== false && p.slug);
+  const canonicalPosts = publishedPosts.filter(
+    (p) => !p.canonicalSlug || p.canonicalSlug === p.slug
+  );
   const latestPostLastmod =
     publishedPosts.length > 0
       ? publishedPosts
@@ -192,8 +208,25 @@ export function buildSitemapXmlFromDataset({
 
   const seenLocs = new Set(entries.map((e) => e.loc));
 
+  // Include paginated archive pages when there are multiple pages of stories
+  const totalArchivePages = Math.max(1, Math.ceil(canonicalPosts.length / POSTS_PER_PAGE));
+  for (let pageNum = 2; pageNum <= totalArchivePages; pageNum++) {
+    for (const basePath of ['/', '/posts']) {
+      const loc = `${origin}${basePath}?page=${pageNum}`;
+      if (seenLocs.has(loc)) continue;
+      seenLocs.add(loc);
+      entries.push({
+        loc,
+        lastmod: latestPostLastmod,
+        changefreq: 'daily',
+        priority: '0.7',
+      });
+    }
+  }
+
   const mergedCategories = Array.from(
     new Set([
+      ...(includeDefaultCategories ? DEFAULT_SINHALA_CATEGORIES : []),
       ...categories.map((c) => String(c || '').trim()).filter(Boolean),
       ...publishedPosts.map((p) => String(p.category || '').trim()).filter(Boolean),
     ])
@@ -242,8 +275,7 @@ export function buildSitemapXmlFromDataset({
     entries.push({ loc, lastmod: colLastmod, changefreq: 'daily', priority: '0.8' });
   }
 
-  for (const post of publishedPosts) {
-    if (post.canonicalSlug && post.canonicalSlug !== post.slug) continue;
+  for (const post of canonicalPosts) {
     const loc = `${origin}/posts/${post.slug}`;
     if (seenLocs.has(loc)) continue;
     seenLocs.add(loc);
@@ -320,7 +352,7 @@ export async function fetchLiveFirestoreSitemapData(firebaseConfig, fetchFn = fe
             { fieldPath: 'updatedAt' },
           ],
         },
-        limit: 2000,
+        limit: 5000,
       },
     });
 
@@ -359,7 +391,7 @@ export async function fetchLiveFirestoreSitemapData(firebaseConfig, fetchFn = fe
       }
 
       let pageLoops = 0;
-      while (pageJson.nextPageToken && pageLoops < 10) {
+      while (pageJson.nextPageToken && pageLoops < 40) {
         pageLoops++;
         const nextResp = await fetchFn(
           `${base}/posts?pageSize=300&pageToken=${encodeURIComponent(
@@ -550,7 +582,7 @@ export default async function handler(req, res) {
   const xml = await buildSitemapXml();
 
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=300');
+  res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600');
   res.setHeader('Access-Control-Allow-Origin', '*');
 
   if (req.method === 'HEAD') {

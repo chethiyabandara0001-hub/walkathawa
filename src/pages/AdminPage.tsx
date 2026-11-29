@@ -543,8 +543,19 @@ export function AdminPage() {
 
   const generateDynamicSitemapXml = () => {
     const origin = SITE_ORIGIN;
-    const defaultStaticLastmod = '2026-10-30';
+    const defaultStaticLastmod = new Date().toISOString().split('T')[0];
+    const escapeXml = (str: string) =>
+      str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+
     const publishedPosts = allPostsForAdmin.filter((p) => p.published !== false);
+    const canonicalPosts = publishedPosts.filter(
+      (p) => !p.canonicalSlug || p.canonicalSlug === p.slug
+    );
     const latestPostLastmod =
       publishedPosts.length > 0
         ? publishedPosts
@@ -553,7 +564,12 @@ export function AdminPage() {
             .reverse()[0]
         : defaultStaticLastmod;
 
-    const staticUrls = [
+    const entries: Array<{
+      loc: string;
+      lastmod: string;
+      priority: string;
+      changefreq: string;
+    }> = [
       { loc: `${origin}/`, lastmod: latestPostLastmod, priority: '1.0', changefreq: 'daily' },
       { loc: `${origin}/posts`, lastmod: latestPostLastmod, priority: '0.9', changefreq: 'daily' },
       { loc: `${origin}/categories`, lastmod: latestPostLastmod, priority: '0.8', changefreq: 'daily' },
@@ -564,7 +580,45 @@ export function AdminPage() {
       { loc: `${origin}/terms-and-conditions`, lastmod: defaultStaticLastmod, priority: '0.4', changefreq: 'monthly' },
     ];
 
-    const categoryUrls = categories.map((c) => {
+    const seenLocs = new Set(entries.map((e) => e.loc));
+
+    const totalArchivePages = Math.max(1, Math.ceil(canonicalPosts.length / 30));
+    for (let pageNum = 2; pageNum <= totalArchivePages; pageNum++) {
+      for (const basePath of ['/', '/posts']) {
+        const loc = `${origin}${basePath}?page=${pageNum}`;
+        if (seenLocs.has(loc)) continue;
+        seenLocs.add(loc);
+        entries.push({
+          loc,
+          lastmod: latestPostLastmod,
+          priority: '0.7',
+          changefreq: 'daily',
+        });
+      }
+    }
+
+    const defaultSinhalaCategories = [
+      'අම්ම පුතා',
+      'වයිෆ් හෝ GF',
+      'සහෝදර/සහෝදරී',
+      'තාත්ත දුව',
+      'පවුලේ අන් අය සමග',
+      'සම ලිංගික',
+      'වැඩිමහල් බාල',
+      'වෙනත්',
+    ];
+    const mergedCategories = Array.from(
+      new Set([
+        ...defaultSinhalaCategories,
+        ...categories.map((c) => c.trim()).filter(Boolean),
+        ...publishedPosts.map((p) => (p.category || '').trim()).filter(Boolean),
+      ])
+    ).sort();
+
+    for (const c of mergedCategories) {
+      const loc = `${origin}/categories/${getTaxonomySlug(c)}`;
+      if (seenLocs.has(loc)) continue;
+      seenLocs.add(loc);
       const catPosts = publishedPosts.filter(
         (p) => p.category.toLowerCase() === c.toLowerCase()
       );
@@ -575,15 +629,25 @@ export function AdminPage() {
               .sort()
               .reverse()[0]
           : latestPostLastmod;
-      return {
-        loc: `${origin}/categories/${getTaxonomySlug(c)}`,
+      entries.push({
+        loc,
         lastmod: catLastmod,
         priority: '0.8',
         changefreq: 'daily',
-      };
-    });
+      });
+    }
 
-    const collectionUrls = collections.map((c) => {
+    const mergedCollections = Array.from(
+      new Set([
+        ...collections.map((c) => c.trim()).filter(Boolean),
+        ...publishedPosts.map((p) => (p.collection || '').trim()).filter(Boolean),
+      ])
+    ).sort();
+
+    for (const c of mergedCollections) {
+      const loc = `${origin}/collections/${getTaxonomySlug(c)}`;
+      if (seenLocs.has(loc)) continue;
+      seenLocs.add(loc);
       const colPosts = publishedPosts.filter(
         (p) => p.collection.toLowerCase() === c.toLowerCase()
       );
@@ -594,28 +658,31 @@ export function AdminPage() {
               .sort()
               .reverse()[0]
           : latestPostLastmod;
-      return {
-        loc: `${origin}/collections/${getTaxonomySlug(c)}`,
+      entries.push({
+        loc,
         lastmod: colLastmod,
         priority: '0.8',
         changefreq: 'daily',
-      };
-    });
+      });
+    }
 
-    const postUrls = publishedPosts.map((p) => ({
-      loc: `${origin}/posts/${p.slug || encodeURIComponent(p.id)}`,
-      lastmod: p.updatedAt.toISOString().split('T')[0],
-      priority: '0.9',
-      changefreq: 'weekly',
-    }));
+    for (const p of canonicalPosts) {
+      const loc = `${origin}/posts/${p.slug || encodeURIComponent(p.id)}`;
+      if (seenLocs.has(loc)) continue;
+      seenLocs.add(loc);
+      entries.push({
+        loc,
+        lastmod: p.updatedAt.toISOString().split('T')[0],
+        priority: '0.9',
+        changefreq: 'weekly',
+      });
+    }
 
-    const allEntries = [...staticUrls, ...categoryUrls, ...collectionUrls, ...postUrls];
-
-    const xmlRows = allEntries
+    const xmlRows = entries
       .map(
         (entry) => `  <url>
-    <loc>${entry.loc}</loc>
-    <lastmod>${entry.lastmod}</lastmod>
+    <loc>${escapeXml(entry.loc)}</loc>
+    <lastmod>${escapeXml(entry.lastmod)}</lastmod>
     <changefreq>${entry.changefreq}</changefreq>
     <priority>${entry.priority}</priority>
   </url>`

@@ -372,7 +372,17 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
   };
 
-  for (const route of ['/', '/posts', '/categories', '/collections']) {
+  for (const route of [
+    '/',
+    '/posts',
+    '/categories',
+    '/collections',
+    '/about',
+    '/contact',
+    '/privacy-policy',
+    '/terms-and-conditions',
+    '/search',
+  ]) {
     const botResp = await worker.fetch(
       new Request(`https://walkathawa.com${route}`, { headers: googlebotHeaders }),
       env
@@ -460,8 +470,40 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
   assert.equal(rSitemap.status, 200);
   assert.match(rSitemap.headers.get('content-type') || '', /application\/xml/);
   const sitemapXml = await rSitemap.text();
-  assert.ok(sitemapXml.includes('<loc>https://walkathawa.com/posts/live-new-story</loc>'));
+  for (const expectedLoc of [
+    'https://walkathawa.com/',
+    'https://walkathawa.com/posts',
+    'https://walkathawa.com/categories',
+    'https://walkathawa.com/collections',
+    'https://walkathawa.com/about',
+    'https://walkathawa.com/contact',
+    'https://walkathawa.com/privacy-policy',
+    'https://walkathawa.com/terms-and-conditions',
+    'https://walkathawa.com/categories/amma-putha',
+    'https://walkathawa.com/categories/wife-ho-gf',
+    'https://walkathawa.com/categories/sahodara-sahodari',
+    'https://walkathawa.com/categories/thaththa-duwa',
+    'https://walkathawa.com/categories/pawule-an-aya-samaga',
+    'https://walkathawa.com/categories/sama-lingika',
+    'https://walkathawa.com/categories/wadimahal-bala',
+    'https://walkathawa.com/categories/wenath',
+    'https://walkathawa.com/posts/live-new-story',
+  ]) {
+    assert.ok(
+      sitemapXml.includes(`<loc>${expectedLoc}</loc>`),
+      `Missing expected sitemap URL: ${expectedLoc}`
+    );
+  }
   assert.ok(!sitemapXml.includes('walkathawa.site'));
+  assert.ok(!sitemapXml.includes('/admin'));
+  assert.ok(!sitemapXml.includes('/search'));
+
+  const rSitemapIndex = await worker.fetch(
+    new Request('https://walkathawa.com/sitemap_index.xml'),
+    env
+  );
+  assert.equal(rSitemapIndex.status, 301);
+  assert.equal(rSitemapIndex.headers.get('location'), 'https://walkathawa.com/sitemap.xml');
 
   // 7. Sitemap revalidation webhook, IndexNow push & /admin noindex
   const rReval = await worker.fetch(
@@ -491,17 +533,19 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
   assert.equal(indexNowPayload.host, 'walkathawa.com');
   assert.deepEqual(indexNowPayload.urlList, ['https://walkathawa.com/posts/live-new-story']);
 
-  const rAdmin = await worker.fetch(
-    new Request('https://walkathawa.com/admin', { headers: humanChromeHeaders }),
-    env
-  );
-  assert.equal(rAdmin.status, 200);
-  assert.equal(rAdmin.headers.get('x-robots-tag'), 'noindex, nofollow');
-  const adminHtml = await rAdmin.text();
-  assert.ok(!adminHtml.includes('6113000'), 'Admin route must not include popunder zone 6113000');
-  assert.ok(!adminHtml.includes('6113002'), 'Admin route must not include ad-provider zone 6113002');
-  assert.ok(!adminHtml.includes('a.pemsrv.com'), 'Admin route must not include pemsrv popunder host');
-  assert.ok(!adminHtml.includes('a.magsrv.com'), 'Admin route must not include magsrv ad-provider host');
+  for (const adminRoute of ['/admin', '/admin/settings']) {
+    const rAdmin = await worker.fetch(
+      new Request(`https://walkathawa.com${adminRoute}`, { headers: humanChromeHeaders }),
+      env
+    );
+    assert.equal(rAdmin.status, 200);
+    assert.equal(rAdmin.headers.get('x-robots-tag'), 'noindex, nofollow');
+    const adminHtml = await rAdmin.text();
+    assert.ok(!adminHtml.includes('6113000'), `${adminRoute} must not include popunder zone 6113000`);
+    assert.ok(!adminHtml.includes('6113002'), `${adminRoute} must not include ad-provider zone 6113002`);
+    assert.ok(!adminHtml.includes('a.pemsrv.com'), `${adminRoute} must not include pemsrv popunder host`);
+    assert.ok(!adminHtml.includes('a.magsrv.com'), `${adminRoute} must not include magsrv ad-provider host`);
+  }
 });
 
 test('parseSeoKeywordsInput parses comma-separated Sinhala/English keywords cleanly and applies them to JSON-LD builders', () => {

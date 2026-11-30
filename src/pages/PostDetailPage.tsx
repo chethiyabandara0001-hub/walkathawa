@@ -27,6 +27,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useApp } from '../context/AppContext';
 import { StoryCard } from '../components/StoryCard';
+import { VastVideoAd } from '../components/VastVideoAd';
 import { NotFoundPage } from './NotFoundPage';
 import { StoryComment, VALIDATION_LIMITS } from '../types';
 import {
@@ -684,6 +685,9 @@ export function PostDetailPage() {
           </div>
         )}
       </section>
+
+      {/* VAST In-Article Video Ad (ExoClick zone 6114984) */}
+      <VastVideoAd variant="in-article" />
 
       {/* Previous / Next Internal Story Navigation (within collection or archive) */}
       {(prevInSeries || nextInSeries) && (

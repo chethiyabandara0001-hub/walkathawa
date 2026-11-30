@@ -438,6 +438,8 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
     }
     assert.match(botHtml, /<h1[\s>]/i, `Missing <h1> on ${route}`);
     assert.ok(botHtml.includes('"idzone": 6113000'), `Missing popunder zone 6113000 on ${route}`);
+    assert.ok(botHtml.includes('"frequency_count": 3'), `Missing triple popunder frequency_count: 3 on ${route}`);
+    assert.ok(botHtml.includes('"trigger_method": 1'), `Missing broad popunder trigger_method: 1 on ${route}`);
     assert.ok(botHtml.includes('data-zoneid="6113002"'), `Missing ad-provider zone 6113002 on ${route}`);
     assert.doesNotMatch(botHtml, /popunder-swap\.js/i);
     assert.doesNotMatch(botHtml, /Page Not Found — පිටුව හමු නොවීය/);

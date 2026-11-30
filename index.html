@@ -112,10 +112,10 @@
     "chrome_enabled": true,
     "new_tab": false,
     "frequency_period": 60,
-    "frequency_count": 1,
-    "trigger_method": 3,
+    "frequency_count": 3,
+    "trigger_method": 1,
     "trigger_class": "",
-    "trigger_delay": 0,
+    "trigger_delay": 10,
     "capping_enabled": true,
     "tcf_enabled": true,
     "agego_cross_site_enabled": true,
@@ -128,6 +128,9 @@ window.document.querySelectorAll||(document.querySelectorAll=document.body.query
         if (isAdminRoute()) return;
         if (!window.__walkathawaPopunderReady) {
             window.__walkathawaPopunderReady = true;
+            document.addEventListener('creativeDisplayed-6113000', function() {
+                try { popMagic.buildUrl(); } catch (e) {}
+            });
             popMagic.init(adConfig);
         } else {
             try { popMagic.buildUrl(); } catch (e) {}

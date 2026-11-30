@@ -14,6 +14,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { getTaxonomySlug } from '../lib/slugs';
 import { SiteAdsManager, isAdminPathname } from './SiteAdsManager';
+import { VastVideoAd } from './VastVideoAd';
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -62,6 +63,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   };
 
   const isAdminRoute = isAdminPathname(location.pathname);
+  const isStoryDetailRoute = location.pathname.startsWith('/posts/');
 
   return (
     <div
@@ -70,6 +72,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       }`}
     >
       <SiteAdsManager />
+      {!isAdminRoute && !isStoryDetailRoute && <VastVideoAd variant="outstream" />}
       {/* Top Bar: Logo at Top Left — Nav Links — Sidebar Icon at Top Right */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0d1730]/95 backdrop-blur border-b border-slate-200 dark:border-[#1e2f52]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">

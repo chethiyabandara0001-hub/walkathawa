@@ -303,7 +303,13 @@ ${entries
 }
 
 export async function fetchLiveFirestoreSitemapData(firebaseConfig, fetchFn = fetch) {
-  if (!firebaseConfig?.projectId || !firebaseConfig?.apiKey) return null;
+  if (
+    !firebaseConfig?.projectId ||
+    firebaseConfig.projectId === 'unlinked' ||
+    !firebaseConfig?.apiKey
+  ) {
+    return null;
+  }
   const dbId =
     firebaseConfig.firestoreDatabaseId &&
     firebaseConfig.firestoreDatabaseId !== '(default)'
@@ -485,18 +491,13 @@ export async function buildSitemapXml({
   }
 
   try {
-    let resolvedFirebaseConfig = firebaseConfig;
-    if (!resolvedFirebaseConfig) {
-      try {
-        const rawFb = await fs.readFile(
-          path.resolve(__dirname, '../firebase-applet-config.json'),
-          'utf8'
-        );
-        resolvedFirebaseConfig = JSON.parse(rawFb);
-      } catch {
-        resolvedFirebaseConfig = null;
-      }
-    }
+    const resolvedFirebaseConfig =
+      firebaseConfig &&
+      firebaseConfig.projectId &&
+      firebaseConfig.projectId !== 'unlinked' &&
+      firebaseConfig.apiKey
+        ? firebaseConfig
+        : null;
 
     if (resolvedFirebaseConfig) {
       const liveData = await fetchLiveFirestoreSitemapData(

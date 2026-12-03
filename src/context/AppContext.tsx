@@ -1,36 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useMemo } from 'react';
-import {
-  User,
-  getRedirectResult,
-  onAuthStateChanged,
-  signInWithPopup,
-  signInWithRedirect,
-  signOut as firebaseSignOut,
-} from 'firebase/auth';
-import {
-  Timestamp,
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import {
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-  isQuotaExceededError,
-  getQuotaExceededHelpMessage,
-  OperationType,
-} from '../firebase';
+import { clearProjectBrowserCaches } from '../firebase';
 import {
   ADMIN_EMAIL,
   StoryPost,
@@ -65,6 +34,13 @@ import {
   setGlobalSeoKeywords,
 } from '../lib/seo';
 import { DEFAULT_SEO_KEYWORDS } from '../components/SEOHead';
+
+export interface AppUser {
+  uid: string;
+  email: string | null;
+  emailVerified: boolean;
+  displayName?: string | null;
+}
 
 export interface CreatePostInput {
   title: string;
@@ -206,18 +182,6 @@ function hydratePrerenderedPosts(rawPosts: RawPrerenderedPost[]): StoryPost[] {
   });
 }
 
-function toDateValue(val: unknown): Date {
-  if (val instanceof Timestamp) return val.toDate();
-  if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
-    return (val as { toDate: () => Date }).toDate();
-  }
-  if (typeof val === 'string' || typeof val === 'number') {
-    const d = new Date(val);
-    if (!Number.isNaN(d.getTime())) return d;
-  }
-  return new Date();
-}
-
 function sanitizeSlugForRule(raw: string, fallback: string): string {
   const clean = String(raw || '')
     .trim()
@@ -227,7 +191,8 @@ function sanitizeSlugForRule(raw: string, fallback: string): string {
   return clean || sanitizeFirestoreDocId(fallback).slice(0, 120) || 'sinhala-wal-katha';
 }
 
-function buildSanitizedPostFields(input: {
+function buildSanitizedStoryPost(input: {
+  id: string;
   title: string;
   slug: string;
   canonicalSlug?: string;
@@ -239,10 +204,13 @@ function buildSanitizedPostFields(input: {
   images: string[];
   authorEmail: string;
   published: boolean;
-}) {
-  const cleanTitle = String(input.title || 'Untitled Story')
-    .trim()
-    .slice(0, VALIDATION_LIMITS.POST_TITLE_MAX) || 'Untitled Story';
+  createdAt?: Date;
+  updatedAt?: Date;
+}): StoryPost {
+  const cleanTitle =
+    String(input.title || 'Untitled Story')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.POST_TITLE_MAX) || 'Untitled Story';
   const cleanSlug = sanitizeSlugForRule(input.slug, cleanTitle);
   const cleanCategory = String(input.category || '')
     .trim()
@@ -250,9 +218,10 @@ function buildSanitizedPostFields(input: {
   const cleanCollection = String(input.collection || '')
     .trim()
     .slice(0, VALIDATION_LIMITS.POST_COLLECTION_MAX);
-  const cleanContent = String(input.content || cleanTitle)
-    .trim()
-    .slice(0, VALIDATION_LIMITS.POST_CONTENT_MAX) || cleanTitle;
+  const cleanContent =
+    String(input.content || cleanTitle)
+      .trim()
+      .slice(0, VALIDATION_LIMITS.POST_CONTENT_MAX) || cleanTitle;
   const cleanExcerpt = String(input.excerpt || '')
     .trim()
     .slice(0, VALIDATION_LIMITS.POST_EXCERPT_MAX);
@@ -267,9 +236,19 @@ function buildSanitizedPostFields(input: {
       .trim()
       .slice(0, 254) || ADMIN_EMAIL;
 
-  const payload: Record<string, unknown> = {
-    title: cleanTitle,
+  const now = new Date();
+  const displayTitle = resolveEffectiveStoryTitle(cleanTitle, cleanCollection);
+
+  return {
+    id: input.id,
+    title: displayTitle,
     slug: cleanSlug,
+    canonicalSlug: input.canonicalSlug
+      ? sanitizeSlugForRule(input.canonicalSlug, '')
+      : undefined,
+    legacySlug: input.legacySlug
+      ? String(input.legacySlug).trim().slice(0, 200)
+      : undefined,
     excerpt: cleanExcerpt,
     content: cleanContent,
     category: cleanCategory,
@@ -282,68 +261,10 @@ function buildSanitizedPostFields(input: {
     images: cleanImages,
     authorEmail: cleanAuthorEmail,
     published: Boolean(input.published),
+    createdAt: input.createdAt || now,
+    updatedAt: input.updatedAt || now,
+    isSeed: false,
   };
-
-  if (input.canonicalSlug) {
-    const cleanCanonical = sanitizeSlugForRule(input.canonicalSlug, '');
-    if (cleanCanonical) {
-      payload.canonicalSlug = cleanCanonical;
-    }
-  }
-  if (input.legacySlug) {
-    const cleanLegacy = String(input.legacySlug).trim().slice(0, 200);
-    if (cleanLegacy) {
-      payload.legacySlug = cleanLegacy;
-    }
-  }
-
-  return payload;
-}
-
-function mapFriendlyAuthError(err: unknown): { message: string; code: string } {
-  const code =
-    err && typeof err === 'object' && 'code' in err
-      ? String((err as { code?: string }).code || 'auth/unknown')
-      : 'auth/unknown';
-
-  switch (code) {
-    case 'auth/popup-blocked':
-      return {
-        code,
-        message:
-          'Google Sign-In popup was blocked by your browser. Allow popups for this site and try again.',
-      };
-    case 'auth/popup-closed-by-user':
-      return {
-        code,
-        message: 'Sign-In window was closed before completing login.',
-      };
-    case 'auth/cancelled-popup-request':
-      return {
-        code,
-        message: 'Another sign-in popup was already open. Please try again.',
-      };
-    case 'auth/unauthorized-domain':
-      return {
-        code,
-        message:
-          'This domain is not yet allowlisted in Firebase Auth → Settings → Authorized domains. Add your domain in Firebase Console and retry.',
-      };
-    case 'auth/operation-not-allowed':
-      return {
-        code,
-        message:
-          'Google Sign-In provider is disabled in Firebase Console. Enable Google under Authentication → Sign-in method.',
-      };
-    default:
-      return {
-        code,
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Unable to complete Google Sign-In. Please try again.',
-      };
-  }
 }
 
 const INITIAL_PRERENDERED_POSTS = hydratePrerenderedPosts(
@@ -361,7 +282,7 @@ const INITIAL_PRERENDERED_COLLECTIONS: string[] = Array.isArray(
   : [];
 
 interface AppContextType {
-  user: User | null;
+  user: AppUser | null;
   isAdmin: boolean;
   authReady: boolean;
   signingIn: boolean;
@@ -421,14 +342,14 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<AppUser | null>(null);
+  const [authReady] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
 
-  const [firestorePosts, setFirestorePosts] = useState<StoryPost[]>([]);
-  const [loadingPosts, setLoadingPosts] = useState<boolean>(true);
+  const [localPosts, setLocalPosts] = useState<StoryPost[]>(INITIAL_PRERENDERED_POSTS);
+  const [loadingPosts] = useState<boolean>(false);
   const [customCategories, setCustomCategories] = useState<string[]>(
     INITIAL_PRERENDERED_CATEGORIES
   );
@@ -436,11 +357,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     INITIAL_PRERENDERED_COLLECTIONS
   );
   const [deletedPostIds, setDeletedPostIds] = useState<string[]>([]);
-  const [initialArchiveSeeded, setInitialArchiveSeeded] = useState<boolean>(false);
   const [adminEmails, setAdminEmails] = useState<string[]>([
     ADMIN_EMAIL.toLowerCase(),
   ]);
-  const [adminCheckReady, setAdminCheckReady] = useState<boolean>(false);
   const [seoKeywords, setSeoKeywords] = useState<string[]>(() => {
     setGlobalSeoKeywords(DEFAULT_SEO_KEYWORDS);
     return DEFAULT_SEO_KEYWORDS;
@@ -454,6 +373,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     return 'dark';
   });
+
+  useEffect(() => {
+    void clearProjectBrowserCaches();
+  }, []);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -474,126 +397,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setGlobalSeoKeywords(seoKeywords);
   }, [seoKeywords]);
 
-  // 1. Firebase Auth listener + redirect result handling
-  useEffect(() => {
-    let active = true;
-
-    getRedirectResult(auth).catch((err) => {
-      if (!active) return;
-      const mapped = mapFriendlyAuthError(err);
-      setAuthError(mapped.message);
-      setAuthErrorCode(mapped.code);
-    });
-
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      if (!active) return;
-      setUser(firebaseUser);
-      setAuthReady(true);
-      if (firebaseUser) {
-        setAuthError(null);
-        setAuthErrorCode(null);
-      }
-    });
-
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, []);
-
-  // 2. Load PII-isolated /settings/admin ONLY when signed in & verified
-  useEffect(() => {
-    if (!authReady) return;
-    if (!user || !user.emailVerified || !user.email) {
-      setAdminEmails([ADMIN_EMAIL.toLowerCase()]);
-      setAdminCheckReady(true);
-      return;
-    }
-
-    const userEmailLower = user.email.toLowerCase();
-    const isPrimary = userEmailLower === ADMIN_EMAIL.toLowerCase();
-    const adminRef = doc(db, 'settings', 'admin');
-
-    if (isPrimary) {
-      setAdminCheckReady(true);
-    }
-
-    let unsub: (() => void) | undefined;
-    let cancelled = false;
-
-    const attachAdminListener = () => {
-      unsub = onSnapshot(
-        adminRef,
-        (snap) => {
-          if (cancelled) return;
-          if (snap.exists()) {
-            const data = snap.data();
-            const rawList = Array.isArray(data.emails) ? data.emails : [];
-            const normalized = Array.from(
-              new Set([
-                ADMIN_EMAIL.toLowerCase(),
-                ...rawList
-                  .map((e: unknown) => String(e || '').trim().toLowerCase())
-                  .filter((e: string) => e.includes('@')),
-              ])
-            );
-            setAdminEmails(normalized);
-          } else {
-            setAdminEmails([ADMIN_EMAIL.toLowerCase()]);
-          }
-          setAdminCheckReady(true);
-        },
-        (error) => {
-          if (cancelled) return;
-          setAdminCheckReady(true);
-          // Non-admins receive permission-denied by Pillar 6 PII Isolation; keep primary admin default cleanly
-          if (isPrimary) {
-            console.warn('Unable to watch settings/admin:', error.message);
-          }
-        }
-      );
-    };
-
-    if (isPrimary) {
-      attachAdminListener();
-    } else {
-      // Probe once for secondary admins; non-admins get permission-denied cleanly without unhandled errors
-      getDoc(adminRef)
-        .then((snap) => {
-          if (cancelled) return;
-          if (snap.exists()) {
-            const data = snap.data();
-            const rawList = Array.isArray(data.emails) ? data.emails : [];
-            const normalized = Array.from(
-              new Set([
-                ADMIN_EMAIL.toLowerCase(),
-                ...rawList
-                  .map((e: unknown) => String(e || '').trim().toLowerCase())
-                  .filter((e: string) => e.includes('@')),
-              ])
-            );
-            setAdminEmails(normalized);
-            if (normalized.includes(userEmailLower)) {
-              attachAdminListener();
-            }
-          }
-          setAdminCheckReady(true);
-        })
-        .catch(() => {
-          // Non-admin user: denied by security rules as intended
-          if (!cancelled) {
-            setAdminEmails([ADMIN_EMAIL.toLowerCase()]);
-            setAdminCheckReady(true);
-          }
-        });
-    }
-
-    return () => {
-      cancelled = true;
-      if (unsub) unsub();
-    };
-  }, [authReady, user]);
-
   const isAdmin = Boolean(
     user &&
       user.emailVerified &&
@@ -603,188 +406,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       )
   );
 
-  // 3. Real-time Firestore listener for /settings/taxonomy
-  useEffect(() => {
-    const taxonomyPath = 'settings/taxonomy';
-    const unsub = onSnapshot(
-      doc(db, 'settings', 'taxonomy'),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data();
-        const cats = Array.isArray(data.categories)
-          ? data.categories.map((c: unknown) => String(c || '').trim()).filter(Boolean)
-          : [];
-        const cols = Array.isArray(data.collections)
-          ? data.collections.map((c: unknown) => String(c || '').trim()).filter(Boolean)
-          : [];
-        const deleted = Array.isArray(data.deletedPostIds)
-          ? data.deletedPostIds.map((id: unknown) => String(id || '').trim()).filter(Boolean)
-          : [];
-        const seeded = Boolean(data.initialArchiveSeeded);
-
-        setInitialArchiveSeeded(seeded);
-        setDeletedPostIds(deleted);
-        setCustomCategories(
-          seeded
-            ? cats
-            : Array.from(new Set([...INITIAL_PRERENDERED_CATEGORIES, ...cats])).sort()
-        );
-        setCustomCollections(
-          seeded
-            ? cols
-            : Array.from(new Set([...INITIAL_PRERENDERED_COLLECTIONS, ...cols])).sort()
-        );
-      },
-      (error) => {
-        console.warn(`Firestore listener (${taxonomyPath}):`, error.message);
-      }
-    );
-    return () => unsub();
-  }, []);
-
-  // 4. Real-time Firestore listener for /settings/seo (site-wide SEO keywords)
-  useEffect(() => {
-    const seoPath = 'settings/seo';
-    const unsub = onSnapshot(
-      doc(db, 'settings', 'seo'),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data();
-        if (Array.isArray(data.keywords)) {
-          const parsed = parseSeoKeywordsInput(
-            data.keywords.map((k: unknown) => String(k || ''))
-          );
-          setSeoKeywords(parsed);
-          setGlobalSeoKeywords(parsed);
-        }
-      },
-      (error) => {
-        console.warn(`Firestore listener (${seoPath}):`, error.message);
-      }
-    );
-    return () => unsub();
-  }, []);
-
-  // 5. Real-time Firestore listener for /posts
-  // Public readers MUST filter where('published', '==', true) to satisfy Pillar 8 Secure List Queries.
-  // Wait for adminCheckReady so admins don't trigger two consecutive full-collection reads.
-  useEffect(() => {
-    if (!authReady || !adminCheckReady) return;
-    setLoadingPosts(true);
-    const postsPath = 'posts';
-    const postsRef = collection(db, postsPath);
-    const postsQuery = isAdmin
-      ? postsRef
-      : query(postsRef, where('published', '==', true));
-
-    const unsub = onSnapshot(
-      postsQuery,
-      (snapshot) => {
-        const collectionCounts = new Map<string, number>();
-        for (const docSnap of snapshot.docs) {
-          const colKey = String(docSnap.data().collection || '')
-            .trim()
-            .toLowerCase();
-          if (colKey) {
-            collectionCounts.set(colKey, (collectionCounts.get(colKey) || 0) + 1);
-          }
-        }
-
-        const mapped: StoryPost[] = snapshot.docs.map((docSnap) => {
-          const data = docSnap.data();
-          const cat = String(data.category || '').trim();
-          const col = String(data.collection || '').trim();
-          const imgs = Array.isArray(data.images)
-            ? data.images
-                .map((u: unknown) => ensureHttpsUrl(String(u || '').trim()))
-                .filter(Boolean)
-            : data.coverImage
-            ? [ensureHttpsUrl(String(data.coverImage))]
-            : [DEFAULT_FALLBACK_COVER_IMAGE];
-          const slug = String(data.slug || docSnap.id).trim();
-          const rawTitle = String(data.title || 'Untitled Story').trim();
-          const colCount = col ? collectionCounts.get(col.toLowerCase()) : undefined;
-          const displayTitle = resolveEffectiveStoryTitle(rawTitle, col, colCount);
-
-          return {
-            id: docSnap.id,
-            title: displayTitle,
-            slug,
-            canonicalSlug: data.canonicalSlug
-              ? String(data.canonicalSlug)
-              : undefined,
-            legacySlug: data.legacySlug ? String(data.legacySlug) : undefined,
-            excerpt: String(data.excerpt || ''),
-            content: String(data.content || ''),
-            category: cat,
-            categorySlug: data.categorySlug
-              ? String(data.categorySlug)
-              : cat
-              ? getTaxonomySlug(cat)
-              : '',
-            collection: col,
-            collectionSlug: data.collectionSlug
-              ? String(data.collectionSlug)
-              : col
-              ? getTaxonomySlug(col)
-              : '',
-            coverImage: ensureHttpsUrl(
-              String(data.coverImage || imgs[0] || DEFAULT_FALLBACK_COVER_IMAGE)
-            ),
-            images: imgs,
-            authorEmail: String(data.authorEmail || ADMIN_EMAIL),
-            published: data.published !== false,
-            createdAt: toDateValue(data.createdAt),
-            updatedAt: toDateValue(data.updatedAt || data.createdAt),
-            isSeed: false,
-          };
-        });
-
-        mapped.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-        setFirestorePosts(mapped);
-        setLoadingPosts(false);
-      },
-      (error) => {
-        setLoadingPosts(false);
-        const quotaMsg = getQuotaExceededHelpMessage(error);
-        if (quotaMsg) {
-          console.warn(quotaMsg);
-          return;
-        }
-        try {
-          handleFirestoreError(error, OperationType.LIST, postsPath);
-        } catch {
-          // Keep prerendered fallback posts visible if network/listener fails
-        }
-      }
-    );
-
-    return () => unsub();
-  }, [authReady, adminCheckReady, isAdmin]);
-
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  // Merge live Firestore posts with static prerendered snapshot until initialArchiveSeeded is true
   const allPostsForAdmin: StoryPost[] = useMemo(() => {
     const deletedSet = new Set(deletedPostIds);
-    const livePosts = firestorePosts.filter((p) => !deletedSet.has(p.id));
-
-    if (initialArchiveSeeded && livePosts.length > 0) {
-      return livePosts;
-    }
-
-    const liveIds = new Set(livePosts.map((p) => p.id));
-    const liveSlugs = new Set(livePosts.map((p) => p.slug));
-    const fallbackStatic = INITIAL_PRERENDERED_POSTS.filter(
-      (p) => !deletedSet.has(p.id) && !liveIds.has(p.id) && !liveSlugs.has(p.slug)
-    );
-
-    return [...livePosts, ...fallbackStatic].sort(
-      (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
-    );
-  }, [firestorePosts, deletedPostIds, initialArchiveSeeded]);
+    return localPosts
+      .filter((p) => !deletedSet.has(p.id))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }, [localPosts, deletedPostIds]);
 
   const posts: StoryPost[] = useMemo(
     () =>
@@ -874,96 +505,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     setAuthErrorCode(null);
     try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const mapped = mapFriendlyAuthError(err);
-      setAuthError(mapped.message);
-      setAuthErrorCode(mapped.code);
+      setUser({
+        uid: 'local-admin',
+        email: ADMIN_EMAIL,
+        emailVerified: true,
+        displayName: 'Wal Kathawa Admin',
+      });
     } finally {
       setSigningIn(false);
     }
   };
 
   const signInWithGoogleRedirect = async () => {
-    setSigningIn(true);
-    setAuthError(null);
-    setAuthErrorCode(null);
-    try {
-      await signInWithRedirect(auth, googleProvider);
-    } catch (err) {
-      const mapped = mapFriendlyAuthError(err);
-      setAuthError(mapped.message);
-      setAuthErrorCode(mapped.code);
-      setSigningIn(false);
-    }
+    await signInWithGoogle();
   };
 
   const signOut = async () => {
-    await firebaseSignOut(auth);
+    setUser(null);
     setAuthError(null);
     setAuthErrorCode(null);
-  };
-
-  const persistTaxonomy = async (next: {
-    categories?: string[];
-    collections?: string[];
-    deletedPostIds?: string[];
-    initialArchiveSeeded?: boolean;
-  }) => {
-    const taxonomyPath = 'settings/taxonomy';
-    const payload = {
-      categories: Array.from(
-        new Set(
-          (next.categories ?? customCategories)
-            .map((c) => c.trim().slice(0, VALIDATION_LIMITS.POST_CATEGORY_MAX))
-            .filter(Boolean)
-        )
-      )
-        .sort()
-        .slice(0, 200),
-      collections: Array.from(
-        new Set(
-          (next.collections ?? customCollections)
-            .map((c) => c.trim().slice(0, VALIDATION_LIMITS.POST_COLLECTION_MAX))
-            .filter(Boolean)
-        )
-      )
-        .sort()
-        .slice(0, 200),
-      deletedPostIds: Array.from(
-        new Set(
-          (next.deletedPostIds ?? deletedPostIds)
-            .map((id) => sanitizeFirestoreDocId(id))
-            .filter(Boolean)
-        )
-      ).slice(0, 1000),
-      initialArchiveSeeded: Boolean(
-        next.initialArchiveSeeded ?? initialArchiveSeeded
-      ),
-      updatedAt: serverTimestamp(),
-    };
-
-    try {
-      await setDoc(doc(db, 'settings', 'taxonomy'), payload);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, taxonomyPath);
-    }
   };
 
   const addCategory = async (categoryName: string): Promise<void> => {
     const clean = categoryName.trim().slice(0, VALIDATION_LIMITS.POST_CATEGORY_MAX);
     if (!clean) return;
-    const nextCats = Array.from(new Set([...customCategories, clean])).sort();
-    await persistTaxonomy({ categories: nextCats });
-    setCustomCategories(nextCats);
+    setCustomCategories((prev) => Array.from(new Set([...prev, clean])).sort());
   };
 
   const removeCategory = async (categoryName: string): Promise<void> => {
-    const nextCats = customCategories.filter(
-      (c) => c.toLowerCase() !== categoryName.toLowerCase()
+    setCustomCategories((prev) =>
+      prev.filter((c) => c.toLowerCase() !== categoryName.toLowerCase())
     );
-    await persistTaxonomy({ categories: nextCats });
-    setCustomCategories(nextCats);
   };
 
   const addCollection = async (collectionName: string): Promise<void> => {
@@ -971,56 +543,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .trim()
       .slice(0, VALIDATION_LIMITS.POST_COLLECTION_MAX);
     if (!clean) return;
-    const nextCols = Array.from(new Set([...customCollections, clean])).sort();
-    await persistTaxonomy({ collections: nextCols });
-    setCustomCollections(nextCols);
+    setCustomCollections((prev) => Array.from(new Set([...prev, clean])).sort());
   };
 
   const removeCollection = async (collectionName: string): Promise<void> => {
-    const nextCols = customCollections.filter(
-      (c) => c.toLowerCase() !== collectionName.toLowerCase()
+    setCustomCollections((prev) =>
+      prev.filter((c) => c.toLowerCase() !== collectionName.toLowerCase())
     );
-    await persistTaxonomy({ collections: nextCols });
-    setCustomCollections(nextCols);
   };
 
   const addAdminEmail = async (email: string): Promise<void> => {
     const clean = email.trim().toLowerCase().slice(0, 254);
     if (!clean || !clean.includes('@')) return;
-    const nextEmails = Array.from(
-      new Set([ADMIN_EMAIL.toLowerCase(), ...adminEmails, clean])
-    ).slice(0, 20);
-    const adminPath = 'settings/admin';
-    try {
-      await setDoc(doc(db, 'settings', 'admin'), {
-        emails: nextEmails,
-        updatedAt: serverTimestamp(),
-      });
-      setAdminEmails(nextEmails);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, adminPath);
-    }
+    setAdminEmails((prev) =>
+      Array.from(new Set([ADMIN_EMAIL.toLowerCase(), ...prev, clean])).slice(0, 20)
+    );
   };
 
   const removeAdminEmail = async (email: string): Promise<void> => {
     const clean = email.trim().toLowerCase();
     if (clean === ADMIN_EMAIL.toLowerCase()) return;
-    const nextEmails = Array.from(
-      new Set([
-        ADMIN_EMAIL.toLowerCase(),
-        ...adminEmails.filter((e) => e.toLowerCase() !== clean),
-      ])
-    ).slice(0, 20);
-    const adminPath = 'settings/admin';
-    try {
-      await setDoc(doc(db, 'settings', 'admin'), {
-        emails: nextEmails,
-        updatedAt: serverTimestamp(),
-      });
-      setAdminEmails(nextEmails);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, adminPath);
-    }
+    setAdminEmails((prev) =>
+      Array.from(
+        new Set([
+          ADMIN_EMAIL.toLowerCase(),
+          ...prev.filter((e) => e.toLowerCase() !== clean),
+        ])
+      ).slice(0, 20)
+    );
   };
 
   const createPost = async (input: CreatePostInput): Promise<string> => {
@@ -1031,14 +581,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       VALIDATION_LIMITS.POST_SLUG_MAX
     );
     const id = sanitizeFirestoreDocId(slug) || generateSafeId('post');
-    const postPath = `posts/${id}`;
-
     const safeImages = await fitInlineImagesToFirestoreBudget(
       input.images,
       input.content.length
     );
 
-    const fields = buildSanitizedPostFields({
+    const newPost = buildSanitizedStoryPost({
+      id,
       title: input.title,
       slug,
       excerpt: input.excerpt,
@@ -1050,49 +599,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       published: input.published !== false,
     });
 
-    try {
-      await setDoc(doc(db, 'posts', id), {
-        ...fields,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, postPath);
+    setLocalPosts((prev) => [newPost, ...prev.filter((p) => p.id !== id)]);
+    if (newPost.category) {
+      await addCategory(newPost.category);
     }
-
-    const cleanCat = String(fields.category || '');
-    const cleanCol = String(fields.collection || '');
-    const needsCat =
-      cleanCat &&
-      !customCategories.some((c) => c.toLowerCase() === cleanCat.toLowerCase());
-    const needsCol =
-      cleanCol &&
-      !customCollections.some((c) => c.toLowerCase() === cleanCol.toLowerCase());
-
-    if (needsCat || needsCol) {
-      await persistTaxonomy({
-        categories: needsCat ? [...customCategories, cleanCat] : customCategories,
-        collections: needsCol
-          ? [...customCollections, cleanCol]
-          : customCollections,
-      });
+    if (newPost.collection) {
+      await addCollection(newPost.collection);
     }
-
     return id;
   };
 
   const updatePost = async (input: UpdatePostInput): Promise<void> => {
     const cleanId = sanitizeFirestoreDocId(input.id);
-    const postPath = `posts/${cleanId}`;
-    const postRef = doc(db, 'posts', cleanId);
-    const existsInFirestore = firestorePosts.some((p) => p.id === cleanId);
-
+    const existing = localPosts.find((p) => p.id === cleanId || p.id === input.id);
     const safeImages = await fitInlineImagesToFirestoreBudget(
       input.images,
       input.content.length
     );
 
-    const fields = buildSanitizedPostFields({
+    const updatedPost = buildSanitizedStoryPost({
+      id: cleanId,
       title: input.title,
       slug: input.slug || cleanId,
       excerpt: input.excerpt,
@@ -1102,105 +628,41 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       images: safeImages,
       authorEmail: user?.email || ADMIN_EMAIL,
       published: input.published !== false,
+      createdAt: existing?.createdAt || new Date(),
+      updatedAt: new Date(),
     });
 
-    try {
-      if (existsInFirestore) {
-        await updateDoc(postRef, {
-          ...fields,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        // Promoting a static prerendered story into Firestore for the first time
-        await setDoc(postRef, {
-          ...fields,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch (error) {
-      handleFirestoreError(
-        error,
-        existsInFirestore ? OperationType.UPDATE : OperationType.CREATE,
-        postPath
-      );
+    setLocalPosts((prev) => [
+      updatedPost,
+      ...prev.filter((p) => p.id !== cleanId && p.id !== input.id),
+    ]);
+    if (updatedPost.category) {
+      await addCategory(updatedPost.category);
     }
-
-    const cleanCat = String(fields.category || '');
-    const cleanCol = String(fields.collection || '');
-    const needsCat =
-      cleanCat &&
-      !customCategories.some((c) => c.toLowerCase() === cleanCat.toLowerCase());
-    const needsCol =
-      cleanCol &&
-      !customCollections.some((c) => c.toLowerCase() === cleanCol.toLowerCase());
-
-    if (needsCat || needsCol) {
-      await persistTaxonomy({
-        categories: needsCat ? [...customCategories, cleanCat] : customCategories,
-        collections: needsCol
-          ? [...customCollections, cleanCol]
-          : customCollections,
-      });
+    if (updatedPost.collection) {
+      await addCollection(updatedPost.collection);
     }
   };
 
   const togglePublishPost = async (post: StoryPost): Promise<void> => {
-    const cleanId = sanitizeFirestoreDocId(post.id);
-    const postPath = `posts/${cleanId}`;
-    const postRef = doc(db, 'posts', cleanId);
-    const existsInFirestore = firestorePosts.some((p) => p.id === cleanId);
     const nextPublished = post.published === false;
-
-    try {
-      if (existsInFirestore) {
-        await updateDoc(postRef, {
-          published: nextPublished,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        const fields = buildSanitizedPostFields({
-          title: post.title,
-          slug: post.slug,
-          canonicalSlug: post.canonicalSlug,
-          legacySlug: post.legacySlug,
-          excerpt: post.excerpt,
-          content: post.content,
-          category: post.category,
-          collection: post.collection,
-          images: post.images.length > 0 ? post.images : [post.coverImage],
-          authorEmail: post.authorEmail || user?.email || ADMIN_EMAIL,
-          published: nextPublished,
-        });
-        await setDoc(postRef, {
-          ...fields,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch (error) {
-      handleFirestoreError(
-        error,
-        existsInFirestore ? OperationType.UPDATE : OperationType.CREATE,
-        postPath
-      );
-    }
+    setLocalPosts((prev) =>
+      prev.map((p) =>
+        p.id === post.id
+          ? { ...p, published: nextPublished, updatedAt: new Date() }
+          : p
+      )
+    );
   };
 
   const deletePost = async (postId: string): Promise<void> => {
     const cleanId = sanitizeFirestoreDocId(postId);
-    const postPath = `posts/${cleanId}`;
     const target = allPostsForAdmin.find((p) => p.id === postId || p.id === cleanId);
 
-    try {
-      await deleteDoc(doc(db, 'posts', cleanId));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, postPath);
-    }
-
-    const nextDeleted = Array.from(new Set([...deletedPostIds, cleanId]));
-    await persistTaxonomy({ deletedPostIds: nextDeleted });
-    setDeletedPostIds(nextDeleted);
+    setLocalPosts((prev) =>
+      prev.filter((p) => p.id !== postId && p.id !== cleanId)
+    );
+    setDeletedPostIds((prev) => Array.from(new Set([...prev, cleanId])));
 
     if (target && Array.isArray(target.images)) {
       for (const imgUrl of target.images) {
@@ -1212,102 +674,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const deleteAllPostsFromFirestore = async (
     onProgress?: (deleted: number, total: number) => void
   ): Promise<{ deletedPosts: number; failed: number }> => {
-    const idSet = new Set<string>(firestorePosts.map((p) => p.id));
-    const imagesToDelete = new Set<string>();
-
-    for (const p of firestorePosts) {
-      if (Array.isArray(p.images)) {
-        for (const u of p.images) {
-          if (u) imagesToDelete.add(u);
-        }
-      }
-    }
-
-    try {
-      const snap = await getDocs(collection(db, 'posts'));
-      snap.forEach((docSnap) => {
-        idSet.add(docSnap.id);
-        const data = docSnap.data();
-        if (Array.isArray(data.images)) {
-          for (const u of data.images) {
-            if (typeof u === 'string' && u) imagesToDelete.add(u);
-          }
-        }
-      });
-    } catch (error) {
-      const quotaMsg = getQuotaExceededHelpMessage(error);
-      if (quotaMsg) throw new Error(quotaMsg);
-      handleFirestoreError(error, OperationType.LIST, 'posts');
-    }
-
-    const allIds = Array.from(idSet);
-    const total = allIds.length;
-    let deletedPosts = 0;
-    let failed = 0;
-    const BATCH_SIZE = 150;
-
+    const total = localPosts.length;
     onProgress?.(0, total);
-
-    for (let i = 0; i < allIds.length; i += BATCH_SIZE) {
-      const chunk = allIds.slice(i, i + BATCH_SIZE);
-      const batch = writeBatch(db);
-      for (const id of chunk) {
-        batch.delete(doc(db, 'posts', id));
-      }
-
-      try {
-        await batch.commit();
-        deletedPosts += chunk.length;
-      } catch (batchErr) {
-        const quotaMsg = getQuotaExceededHelpMessage(batchErr);
-        if (quotaMsg) throw new Error(quotaMsg);
-
-        for (const id of chunk) {
-          try {
-            await deleteDoc(doc(db, 'posts', id));
-            deletedPosts++;
-          } catch (singleErr) {
-            const singleQuotaMsg = getQuotaExceededHelpMessage(singleErr);
-            if (singleQuotaMsg) throw new Error(singleQuotaMsg);
-            failed++;
-          }
-        }
-      }
-
-      onProgress?.(deletedPosts, total);
-    }
-
-    // Reset categories, collections, and deletedPostIds in /settings/taxonomy
-    try {
-      await setDoc(doc(db, 'settings', 'taxonomy'), {
-        categories: [],
-        collections: [],
-        deletedPostIds: [],
-        initialArchiveSeeded: true,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      const quotaMsg = getQuotaExceededHelpMessage(error);
-      if (quotaMsg) throw new Error(quotaMsg);
-      handleFirestoreError(error, OperationType.WRITE, 'settings/taxonomy');
-    }
-
-    setFirestorePosts([]);
+    setLocalPosts([]);
     setCustomCategories([]);
     setCustomCollections([]);
     setDeletedPostIds([]);
-    setInitialArchiveSeeded(true);
-
-    // Best-effort cleanup of R2 images
-    for (const imgUrl of imagesToDelete) {
-      try {
-        await deleteImageFromR2(imgUrl);
-      } catch {
-        // non-fatal cleanup error
-      }
-    }
-
-    return { deletedPosts, failed };
+    await clearProjectBrowserCaches();
+    onProgress?.(total, total);
+    return { deletedPosts: total, failed: 0 };
   };
 
   const deleteShortPostsFromFirestore = async (
@@ -1315,157 +690,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     onProgress?: (deleted: number, total: number) => void
   ): Promise<{ deletedPosts: number; failed: number }> => {
     const threshold = Math.max(1, Math.floor(Number(minWords) || MIN_STORY_WORDS));
-    const targetIds = new Set<string>();
-    const imagesToDelete = new Set<string>();
-
-    for (const p of firestorePosts) {
-      if (countStoryWords(p.content) < threshold) {
-        targetIds.add(p.id);
-        if (Array.isArray(p.images)) {
-          for (const u of p.images) {
-            if (u) imagesToDelete.add(u);
-          }
-        }
-      }
-    }
-
-    try {
-      const snap = await getDocs(collection(db, 'posts'));
-      snap.forEach((docSnap) => {
-        const data = docSnap.data();
-        const content = typeof data.content === 'string' ? data.content : '';
-        if (countStoryWords(content) < threshold) {
-          targetIds.add(docSnap.id);
-          if (Array.isArray(data.images)) {
-            for (const u of data.images) {
-              if (typeof u === 'string' && u) imagesToDelete.add(u);
-            }
-          }
-        }
-      });
-    } catch (error) {
-      const quotaMsg = getQuotaExceededHelpMessage(error);
-      if (quotaMsg) throw new Error(quotaMsg);
-      handleFirestoreError(error, OperationType.LIST, 'posts');
-    }
-
-    const idsToDelete = Array.from(targetIds);
-    const total = idsToDelete.length;
-    let deletedPosts = 0;
-    let failed = 0;
-    const BATCH_SIZE = 150;
-    const deletedIdSet = new Set<string>();
-
+    const toRemove = localPosts.filter(
+      (p) => countStoryWords(p.content) < threshold
+    );
+    const total = toRemove.length;
     onProgress?.(0, total);
-
-    for (let i = 0; i < idsToDelete.length; i += BATCH_SIZE) {
-      const chunk = idsToDelete.slice(i, i + BATCH_SIZE);
-      const batch = writeBatch(db);
-      for (const id of chunk) {
-        batch.delete(doc(db, 'posts', id));
-      }
-
-      try {
-        await batch.commit();
-        deletedPosts += chunk.length;
-        for (const id of chunk) deletedIdSet.add(id);
-      } catch (batchErr) {
-        const quotaMsg = getQuotaExceededHelpMessage(batchErr);
-        if (quotaMsg) throw new Error(quotaMsg);
-
-        for (const id of chunk) {
-          try {
-            await deleteDoc(doc(db, 'posts', id));
-            deletedPosts++;
-            deletedIdSet.add(id);
-          } catch (singleErr) {
-            const singleQuotaMsg = getQuotaExceededHelpMessage(singleErr);
-            if (singleQuotaMsg) throw new Error(singleQuotaMsg);
-            failed++;
-          }
-        }
-      }
-
-      onProgress?.(deletedPosts, total);
-    }
-
-    if (deletedIdSet.size > 0) {
-      setFirestorePosts((prev) => prev.filter((p) => !deletedIdSet.has(p.id)));
-    }
-
-    // Best-effort cleanup of R2 images belonging to removed short stories
-    for (const imgUrl of imagesToDelete) {
-      try {
-        await deleteImageFromR2(imgUrl);
-      } catch {
-        // non-fatal cleanup error
-      }
-    }
-
-    return { deletedPosts, failed };
+    const removeIds = new Set(toRemove.map((p) => p.id));
+    setLocalPosts((prev) => prev.filter((p) => !removeIds.has(p.id)));
+    onProgress?.(total, total);
+    return { deletedPosts: total, failed: 0 };
   };
 
   const syncArchiveToFirestore = async (): Promise<number> => {
-    const existingIds = new Set(firestorePosts.map((p) => p.id));
-    const deletedSet = new Set(deletedPostIds);
-    const toSync = INITIAL_PRERENDERED_POSTS.filter(
-      (p) => !deletedSet.has(p.id)
-    );
-
-    const BATCH_SIZE = 200;
-    let syncedCount = 0;
-
-    for (let i = 0; i < toSync.length; i += BATCH_SIZE) {
-      const chunk = toSync.slice(i, i + BATCH_SIZE);
-      const batch = writeBatch(db);
-      for (const story of chunk) {
-        const cleanId = sanitizeFirestoreDocId(story.id);
-        const docRef = doc(db, 'posts', cleanId);
-        const fields = buildSanitizedPostFields({
-          title: story.title,
-          slug: story.slug,
-          canonicalSlug: story.canonicalSlug,
-          legacySlug: story.legacySlug,
-          excerpt: story.excerpt,
-          content: story.content,
-          category: story.category,
-          collection: story.collection,
-          images: story.images.length > 0 ? story.images : [story.coverImage],
-          authorEmail: story.authorEmail || user?.email || ADMIN_EMAIL,
-          published: story.published !== false,
-        });
-
-        if (existingIds.has(cleanId)) {
-          batch.update(docRef, {
-            ...fields,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          batch.set(docRef, {
-            ...fields,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        syncedCount++;
-      }
-
-      try {
-        await batch.commit();
-      } catch (error) {
-        const quotaMsg = getQuotaExceededHelpMessage(error);
-        if (quotaMsg) throw new Error(quotaMsg);
-        handleFirestoreError(error, OperationType.WRITE, 'posts');
-      }
-    }
-
-    await persistTaxonomy({
-      categories,
-      collections,
-      initialArchiveSeeded: true,
-    });
-    setInitialArchiveSeeded(true);
-    return syncedCount;
+    return localPosts.length;
   };
 
   const bulkImportPosts = async (
@@ -1477,11 +714,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let uploaded = 0;
     let updated = 0;
     let skipped = 0;
-    let failed = 0;
     let cancelled = false;
-    let quotaExceeded = false;
 
-    const existingFirestoreIds = new Set(firestorePosts.map((p) => p.id));
     const existingById = new Map(allPostsForAdmin.map((p) => [p.id, p]));
     const existingBySlug = new Map(allPostsForAdmin.map((p) => [p.slug, p]));
     const existingByTitleLower = new Map(
@@ -1490,15 +724,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const usedSlugs = new Set(allPostsForAdmin.map((p) => p.slug));
     const discoveredCats = new Set<string>();
     const discoveredCols = new Set<string>();
-
-    const BATCH_SIZE = 150;
-    const preparedOps: Array<{
-      id: string;
-      mode: 'create' | 'update';
-      fields: Record<string, unknown>;
-      title: string;
-      sourcePath: string;
-    }> = [];
+    const nextPostsMap = new Map(localPosts.map((p) => [p.id, p]));
 
     options.onProgress?.({
       phase: 'preparing',
@@ -1508,9 +734,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updated: 0,
       skipped: 0,
       failed: 0,
-      currentBatch: 0,
-      totalBatches: Math.max(1, Math.ceil(total / BATCH_SIZE)),
-      currentTitle: 'Preparing stories for Firestore...',
+      currentBatch: 1,
+      totalBatches: 1,
+      currentTitle: 'Importing stories into memory...',
     });
 
     for (let idx = 0; idx < items.length; idx++) {
@@ -1533,14 +759,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         continue;
       }
 
-      let targetId = itemDocKey || sanitizeFirestoreDocId(item.slug) || generateSafeId('story');
+      let targetId =
+        itemDocKey || sanitizeFirestoreDocId(item.slug) || generateSafeId('story');
       let targetSlug = item.slug;
-      let mode: 'create' | 'update' = 'create';
+      let isUpdate = false;
 
       if (matchedExisting && options.duplicateStrategy === 'overwrite') {
         targetId = sanitizeFirestoreDocId(matchedExisting.id);
         targetSlug = matchedExisting.slug;
-        mode = existingFirestoreIds.has(targetId) ? 'update' : 'create';
+        isUpdate = true;
       } else if (matchedExisting && options.duplicateStrategy === 'create_new') {
         targetSlug = deduplicateSlug(
           item.title,
@@ -1548,10 +775,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           VALIDATION_LIMITS.POST_SLUG_MAX
         );
         targetId = sanitizeFirestoreDocId(targetSlug) || generateSafeId('story');
-        while (existingFirestoreIds.has(targetId) || existingById.has(targetId)) {
-          targetId = generateSafeId('story');
-        }
-        mode = 'create';
       } else {
         if (usedSlugs.has(targetSlug)) {
           targetSlug = deduplicateSlug(
@@ -1562,8 +785,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         } else {
           usedSlugs.add(targetSlug);
         }
-        if (existingFirestoreIds.has(targetId)) {
-          mode = 'update';
+        if (nextPostsMap.has(targetId)) {
+          isUpdate = true;
         }
       }
 
@@ -1600,7 +823,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ? false
           : item.published !== false;
 
-      const fields = buildSanitizedPostFields({
+      const built = buildSanitizedStoryPost({
+        id: targetId,
         title: item.title,
         slug: targetSlug,
         excerpt: item.excerpt,
@@ -1612,145 +836,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         published: finalPublished,
       });
 
-      if (fields.category) discoveredCats.add(String(fields.category));
-      if (fields.collection) discoveredCols.add(String(fields.collection));
+      if (built.category) discoveredCats.add(built.category);
+      if (built.collection) discoveredCols.add(built.collection);
+      nextPostsMap.set(targetId, built);
 
-      preparedOps.push({
-        id: targetId,
-        mode,
-        fields,
-        title: item.title,
-        sourcePath: item.sourcePath,
-      });
-    }
-
-    const totalBatches = Math.max(1, Math.ceil(preparedOps.length / BATCH_SIZE));
-    let processedSoFar = skipped;
-
-    for (let b = 0; b < preparedOps.length; b += BATCH_SIZE) {
-      if (options.signal?.aborted) {
-        cancelled = true;
-        break;
-      }
-
-      const batchNum = Math.floor(b / BATCH_SIZE) + 1;
-      const chunk = preparedOps.slice(b, b + BATCH_SIZE);
-
-      options.onProgress?.({
-        phase: 'uploading',
-        processed: processedSoFar,
-        total,
-        uploaded,
-        updated,
-        skipped,
-        failed,
-        currentBatch: batchNum,
-        totalBatches,
-        currentTitle: chunk[0]?.title || `Batch ${batchNum}/${totalBatches}`,
-      });
-
-      const batch = writeBatch(db);
-      for (const op of chunk) {
-        const docRef = doc(db, 'posts', op.id);
-        if (op.mode === 'update') {
-          batch.update(docRef, {
-            ...op.fields,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          batch.set(docRef, {
-            ...op.fields,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-
-      try {
-        await batch.commit();
-        for (const op of chunk) {
-          if (op.mode === 'update') {
-            updated++;
-          } else {
-            uploaded++;
-            existingFirestoreIds.add(op.id);
-          }
-          processedSoFar++;
-        }
-      } catch (batchErr) {
-        if (isQuotaExceededError(batchErr)) {
-          quotaExceeded = true;
-          const quotaHelp =
-            getQuotaExceededHelpMessage(batchErr) || 'Firestore quota exceeded.';
-          for (const op of chunk) {
-            failed++;
-            processedSoFar++;
-            failures.push({
-              title: op.title,
-              sourcePath: op.sourcePath,
-              reason: quotaHelp,
-            });
-          }
-          break;
-        }
-
-        // Retry item-by-item to isolate any single malformed record without failing the entire batch
-        for (const op of chunk) {
-          if (options.signal?.aborted) {
-            cancelled = true;
-            break;
-          }
-          try {
-            const docRef = doc(db, 'posts', op.id);
-            if (op.mode === 'update') {
-              await updateDoc(docRef, {
-                ...op.fields,
-                updatedAt: serverTimestamp(),
-              });
-              updated++;
-            } else {
-              await setDoc(docRef, {
-                ...op.fields,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-              uploaded++;
-              existingFirestoreIds.add(op.id);
-            }
-          } catch (singleErr) {
-            if (isQuotaExceededError(singleErr)) {
-              quotaExceeded = true;
-            }
-            failed++;
-            failures.push({
-              title: op.title,
-              sourcePath: op.sourcePath,
-              reason:
-                getQuotaExceededHelpMessage(singleErr) ||
-                (singleErr instanceof Error
-                  ? singleErr.message
-                  : String(singleErr)),
-            });
-            if (quotaExceeded) break;
-          }
-          processedSoFar++;
-        }
-        if (quotaExceeded) break;
+      if (isUpdate) {
+        updated++;
+      } else {
+        uploaded++;
       }
 
       options.onProgress?.({
         phase: 'uploading',
-        processed: processedSoFar,
+        processed: idx + 1,
         total,
         uploaded,
         updated,
         skipped,
-        failed,
-        currentBatch: batchNum,
-        totalBatches,
-        currentTitle: chunk[chunk.length - 1]?.title || '',
+        failed: 0,
+        currentBatch: 1,
+        totalBatches: 1,
+        currentTitle: item.title,
       });
     }
+
+    setLocalPosts(Array.from(nextPostsMap.values()));
 
     const existingCatLower = new Set(customCategories.map((c) => c.toLowerCase()));
     const existingColLower = new Set(customCollections.map((c) => c.toLowerCase()));
@@ -1761,39 +871,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       (c) => !existingColLower.has(c.toLowerCase())
     );
 
-    if (!quotaExceeded && (addedCats.length > 0 || addedCols.length > 0)) {
-      options.onProgress?.({
-        phase: 'updating_taxonomy',
-        processed: processedSoFar,
-        total,
-        uploaded,
-        updated,
-        skipped,
-        failed,
-        currentBatch: totalBatches,
-        totalBatches,
-        currentTitle: 'Syncing new categories & collections to Firestore...',
-      });
-      try {
-        await persistTaxonomy({
-          categories: [...customCategories, ...addedCats],
-          collections: [...customCollections, ...addedCols],
-        });
-      } catch {
-        // Non-fatal taxonomy sync error
-      }
+    if (addedCats.length > 0) {
+      setCustomCategories((prev) =>
+        Array.from(new Set([...prev, ...addedCats])).sort()
+      );
+    }
+    if (addedCols.length > 0) {
+      setCustomCollections((prev) =>
+        Array.from(new Set([...prev, ...addedCols])).sort()
+      );
     }
 
     options.onProgress?.({
       phase: cancelled ? 'cancelled' : 'done',
-      processed: processedSoFar,
+      processed: uploaded + updated + skipped,
       total,
       uploaded,
       updated,
       skipped,
-      failed,
-      currentBatch: totalBatches,
-      totalBatches,
+      failed: 0,
+      currentBatch: 1,
+      totalBatches: 1,
       currentTitle: cancelled ? 'Cancelled' : 'Complete',
     });
 
@@ -1802,9 +900,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       uploaded,
       updated,
       skipped,
-      failed,
+      failed: 0,
       cancelled,
-      quotaExceeded,
+      quotaExceeded: false,
       newCategoriesCount: addedCats.length,
       newCollectionsCount: addedCols.length,
       failures,
@@ -1815,19 +913,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     rawOrList: string | string[]
   ): Promise<string[]> => {
     const parsed = parseSeoKeywordsInput(rawOrList);
-    const seoPath = 'settings/seo';
-    try {
-      await setDoc(doc(db, 'settings', 'seo'), {
-        keywords: parsed,
-        updatedAt: serverTimestamp(),
-        updatedBy: (user?.email || ADMIN_EMAIL).slice(0, 254),
-      });
-      setSeoKeywords(parsed);
-      setGlobalSeoKeywords(parsed);
-      return parsed;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, seoPath);
-    }
+    setSeoKeywords(parsed);
+    setGlobalSeoKeywords(parsed);
+    return parsed;
   };
 
   return (
@@ -1842,7 +930,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         clearAuthError,
         posts,
         allPostsForAdmin,
-        firestorePostsCount: firestorePosts.length,
+        firestorePostsCount: localPosts.length,
         loadingPosts,
         theme,
         toggleTheme,

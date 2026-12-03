@@ -13,7 +13,7 @@ async function run() {
   try {
     let workerCode = await fs.readFile(srcWorkerPath, 'utf8');
 
-    // 1. Parse 301 redirect rules from src/data/legacyRedirects.json (full map) or public/_redirects fallback and inject into dist/_worker.js
+    // 1. Parse 301 redirect rules from src/data/legacyRedirects.json or public/_redirects fallback and inject into dist/_worker.js
     try {
       const redirects = {};
       let loadedFromJson = false;
@@ -65,27 +65,7 @@ async function run() {
       console.warn('Could not inject legacy redirects into worker:', e.message);
     }
 
-    // 2. Inject public Firebase config from firebase-applet-config.json for live Firestore edge sitemap, SSR & SEO keywords
-    try {
-      const fbConfigPath = path.resolve(__dirname, '../firebase-applet-config.json');
-      const rawFb = await fs.readFile(fbConfigPath, 'utf8');
-      const fbJson = JSON.parse(rawFb);
-      const publicFbConfig = {
-        projectId: String(fbJson.projectId || '').trim(),
-        apiKey: String(fbJson.apiKey || '').trim(),
-        firestoreDatabaseId: String(fbJson.firestoreDatabaseId || '(default)').trim(),
-      };
-      if (publicFbConfig.projectId && publicFbConfig.apiKey) {
-        workerCode = workerCode.replace(
-          'const FIREBASE_PUBLIC_CONFIG = {};',
-          `const FIREBASE_PUBLIC_CONFIG = ${JSON.stringify(publicFbConfig)};`
-        );
-      }
-    } catch (e) {
-      console.warn('Could not inject Firebase config into worker:', e.message);
-    }
-
-    // 3. Inject lightweight static archive index (metadata only, no story body) for dynamic sitemap merging
+    // 2. Inject lightweight static archive index for dynamic sitemap merging
     try {
       const rawData = await fs.readFile(prerenderedDataPath, 'utf8');
       const parsed = JSON.parse(rawData);
@@ -115,7 +95,7 @@ async function run() {
       console.warn('Could not inject static archive index into worker:', e.message);
     }
 
-    // 4. Inject Cloudflare Pages R2 environment variables if present
+    // 3. Inject Cloudflare Pages R2 environment variables if present
     if (process.env.CF_PAGES || process.env.CLOUDFLARE_ACCOUNT_ID || process.env.CI) {
       const fallbackEnv = {
         R2_ACCOUNT_ID: (process.env.R2_ACCOUNT_ID || '').trim(),
@@ -133,7 +113,7 @@ async function run() {
 
     await fs.writeFile(distWorkerPath, workerCode, 'utf8');
     console.log(
-      'Configured dist/_worker.js with 301 redirects and archive index.'
+      'Configured dist/_worker.js with 301 redirects and archive index (Firestore unlinked).'
     );
   } catch (err) {
     console.warn('Skipping dist/_worker.js post-build step:', err.message);

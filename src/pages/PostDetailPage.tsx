@@ -13,21 +13,8 @@ import {
   BookOpen,
   Layers,
 } from 'lucide-react';
-import {
-  Timestamp,
-  collection,
-  deleteDoc,
-  doc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  where,
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useApp } from '../context/AppContext';
 import { StoryCard } from '../components/StoryCard';
-import { VastVideoAd } from '../components/VastVideoAd';
 import { NotFoundPage } from './NotFoundPage';
 import { StoryComment, VALIDATION_LIMITS } from '../types';
 import {
@@ -86,46 +73,7 @@ export function PostDetailPage() {
   }, [decodedId, post?.coverImage]);
 
   useEffect(() => {
-    if (!post) {
-      setComments([]);
-      return;
-    }
-
-    const commentsPath = `posts/${post.id}/comments`;
-    const commentsQuery = query(
-      collection(db, 'posts', post.id, 'comments'),
-      where('postId', '==', post.id)
-    );
-
-    const unsub = onSnapshot(
-      commentsQuery,
-      (snapshot) => {
-        const list: StoryComment[] = snapshot.docs.map((docSnap) => {
-          const data = docSnap.data();
-          const rawTs = data.createdAt;
-          const createdAt =
-            rawTs instanceof Timestamp
-              ? rawTs.toDate()
-              : rawTs && typeof rawTs === 'object' && 'toDate' in rawTs
-              ? (rawTs as { toDate: () => Date }).toDate()
-              : new Date();
-          return {
-            id: docSnap.id,
-            postId: String(data.postId || post.id),
-            authorName: String(data.authorName || 'Reader'),
-            content: String(data.content || ''),
-            createdAt,
-          };
-        });
-        list.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-        setComments(list);
-      },
-      (error) => {
-        console.warn(`Firestore comments listener (${commentsPath}):`, error.message);
-      }
-    );
-
-    return () => unsub();
+    setComments([]);
   }, [post?.id]);
 
   // Compute Related Stories using circular ring rotation around the current story
@@ -359,26 +307,17 @@ export function PostDetailPage() {
 
     setSubmittingComment(true);
     const commentId = generateSafeId('cmt');
-    const commentPath = `posts/${post.id}/comments/${commentId}`;
     try {
-      await setDoc(doc(db, 'posts', post.id, 'comments', commentId), {
+      const newComment: StoryComment = {
+        id: commentId,
         postId: post.id,
         authorName: cleanName,
         content: cleanContent,
-        createdAt: serverTimestamp(),
-      });
+        createdAt: new Date(),
+      };
+      setComments((prev) => [newComment, ...prev]);
       setCommentText('');
-      setCommentFeedback('Comment published to Firestore.');
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
-        setCommentFeedback(
-          'Comments require this story to be synced in Firestore first (sync via Admin Panel).'
-        );
-      } else {
-        setCommentFeedback('Unable to post comment right now.');
-      }
-      console.error('Comment write error:', commentPath, msg);
+      setCommentFeedback('Comment published.');
     } finally {
       setSubmittingComment(false);
     }
@@ -386,12 +325,7 @@ export function PostDetailPage() {
 
   const handleDeleteComment = async (commentId: string) => {
     if (!isAdmin) return;
-    const commentPath = `posts/${post.id}/comments/${commentId}`;
-    try {
-      await deleteDoc(doc(db, 'posts', post.id, 'comments', commentId));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, commentPath);
-    }
+    setComments((prev) => prev.filter((c) => c.id !== commentId));
   };
 
   const handleDeletePost = async () => {
@@ -686,9 +620,6 @@ export function PostDetailPage() {
         )}
       </section>
 
-      {/* VAST In-Article Video Ad (ExoClick zone 6114984) */}
-      <VastVideoAd variant="in-article" />
-
       {/* Previous / Next Internal Story Navigation (within collection or archive) */}
       {(prevInSeries || nextInSeries) && (
         <nav
@@ -965,7 +896,7 @@ export function PostDetailPage() {
 
           <div className="flex items-center justify-between gap-4">
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              {commentFeedback || 'Comments are saved directly to Firestore.'}
+              {commentFeedback || 'Share a comment below this story.'}
             </span>
             <button
               type="submit"

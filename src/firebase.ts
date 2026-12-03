@@ -1,43 +1,34 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import {
-  doc,
-  getDocFromServer,
-  getFirestore,
-  initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
-  type Firestore,
-} from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+/**
+ * Firestore & Firebase connection unlinked.
+ * This module contains zero Firebase/Firestore network connections and actively purges
+ * any cached Firestore IndexedDB databases, Cache Storage entries, and stale local storage.
+ */
 
-export const app = initializeApp(firebaseConfig);
-
-function createCachedFirestore(): Firestore {
-  if (typeof window !== 'undefined') {
-    try {
-      return initializeFirestore(
-        app,
-        {
-          localCache: persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          }),
-        },
-        firebaseConfig.firestoreDatabaseId
-      );
-    } catch {
-      // Fallback if already initialized or IndexedDB unavailable
-    }
-  }
-  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export interface UnlinkedFirebaseConfig {
+  projectId: string;
+  appId: string;
+  apiKey: string;
+  authDomain: string;
+  firestoreDatabaseId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  measurementId: string;
+  oAuthClientId: string;
+  recaptchaSiteKey: string;
 }
 
-export const db = createCachedFirestore();
-export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
-
-export { firebaseConfig };
+export const firebaseConfig: UnlinkedFirebaseConfig = {
+  projectId: 'unlinked',
+  appId: '',
+  apiKey: '',
+  authDomain: '',
+  firestoreDatabaseId: 'unlinked',
+  storageBucket: '',
+  messagingSenderId: '',
+  measurementId: '',
+  oAuthClientId: '',
+  recaptchaSiteKey: '',
+};
 
 export enum OperationType {
   CREATE = 'create',
@@ -48,84 +39,107 @@ export enum OperationType {
   WRITE = 'write',
 }
 
-export interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
+export function isQuotaExceededError(_error: unknown): boolean {
+  return false;
 }
 
-export function isQuotaExceededError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error || '');
-  return (
-    msg.includes('Quota exceeded') ||
-    msg.includes('RESOURCE_EXHAUSTED') ||
-    msg.includes('resource-exhausted')
-  );
-}
-
-export function getQuotaExceededHelpMessage(error: unknown): string | null {
-  const msg = error instanceof Error ? error.message : String(error || '');
-  if (!isQuotaExceededError(error)) return null;
-  if (
-    msg.includes(
-      "Quota exceeded for quota metric 'Free daily read units per project (free tier database)'"
-    )
-  ) {
-    const upgradeUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
-    return `Firestore daily free-tier read quota exceeded. It resets tomorrow, or you can upgrade here: ${upgradeUrl}`;
-  }
-  return 'Firestore quota exceeded. Daily limits reset tomorrow (see Firebase Enterprise Spark plan limits at https://firebase.google.com/pricing#cloud-firestore).';
+export function getQuotaExceededHelpMessage(_error: unknown): string | null {
+  return null;
 }
 
 export function handleFirestoreError(
   error: unknown,
-  operationType: OperationType,
-  path: string | null
+  _operationType: OperationType,
+  _path: string | null
 ): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  throw error instanceof Error ? error : new Error(String(error));
 }
 
-async function testConnection() {
+/**
+ * Purges any legacy Firebase/Firestore IndexedDB caches, Service Worker Cache Storage,
+ * and cached keys in the browser.
+ */
+export async function clearProjectBrowserCaches(): Promise<void> {
   if (typeof window === 'undefined') return;
+
+  // 1. Remove any Firebase / Firestore / Ad keys from localStorage and sessionStorage
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes('the client is offline')
-    ) {
-      console.error('Please check your Firebase configuration.');
+    const cleanStorage = (storage: Storage) => {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (!key) continue;
+        if (
+          key.startsWith('firebase:') ||
+          key.startsWith('firestore') ||
+          key.includes('walkathawa_cache') ||
+          key.includes('popMagic') ||
+          key.includes('zone-cap-')
+        ) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const key of keysToRemove) {
+        storage.removeItem(key);
+      }
+    };
+    cleanStorage(window.localStorage);
+    cleanStorage(window.sessionStorage);
+  } catch {
+    // Ignore storage access errors in restricted iframes
+  }
+
+  // 2. Delete all Firebase/Firestore IndexedDB persistent cache databases
+  try {
+    if ('indexedDB' in window && window.indexedDB) {
+      const knownDbNames = [
+        'firebaseLocalStorageDb',
+        'firebase-heartbeat-database',
+        'firebase-installations-database',
+      ];
+      for (const dbName of knownDbNames) {
+        try {
+          window.indexedDB.deleteDatabase(dbName);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (typeof window.indexedDB.databases === 'function') {
+        const dbs = await window.indexedDB.databases();
+        for (const dbInfo of dbs) {
+          const name = dbInfo?.name || '';
+          if (
+            name &&
+            (name.includes('firestore') ||
+              name.includes('firebase') ||
+              name.includes('gen-lang-client') ||
+              name.includes('walkathawa'))
+          ) {
+            try {
+              window.indexedDB.deleteDatabase(name);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
     }
+  } catch {
+    // Ignore IndexedDB errors
+  }
+
+  // 3. Clear browser Cache Storage entries
+  try {
+    if ('caches' in window && window.caches) {
+      const cacheNames = await window.caches.keys();
+      await Promise.all(cacheNames.map((name) => window.caches.delete(name)));
+    }
+  } catch {
+    // Ignore Cache Storage errors
   }
 }
 
-void testConnection();
+if (typeof window !== 'undefined') {
+  void clearProjectBrowserCaches();
+}

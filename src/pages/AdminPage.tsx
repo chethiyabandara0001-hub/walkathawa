@@ -1287,10 +1287,10 @@ export function AdminPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-950 dark:text-white">
-                    Firestore Database &amp; Admin Configuration
+                    Local Memory Store (Firestore Unlinked)
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Project: <code className="font-mono">{firebaseConfig.projectId}</code> · Live docs:{' '}
+                    Status: <code className="font-mono">{firebaseConfig.projectId}</code> · Local docs:{' '}
                     <strong className="text-slate-800 dark:text-slate-200">{firestorePostsCount}</strong>
                   </p>
                   <p className="text-[11px] text-slate-400 dark:text-slate-500 font-mono truncate max-w-[260px]">

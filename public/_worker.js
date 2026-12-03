@@ -33,7 +33,6 @@ const LEGACY_SEED_POST_IDS = new Set([
 
 // Populated at build time by scripts/inject-worker-env.mjs
 const LEGACY_REDIRECTS = {};
-const FIREBASE_PUBLIC_CONFIG = {};
 const STATIC_ARCHIVE_INDEX = { categories: [], collections: [], posts: [] };
 
 const DEFAULT_INDEXNOW_KEY = '7c9e4b2a1f8d6035e2c4a9b18f3d5a72';
@@ -42,14 +41,6 @@ const INDEXNOW_ENDPOINT = 'https://api.indexnow.org/indexnow';
 function isAdminPath(pathname) {
   const clean = String(pathname || '').toLowerCase();
   return clean === '/admin' || clean.startsWith('/admin/');
-}
-
-function stripSiteAdsFromHtml(html) {
-  if (!html) return html;
-  return html.replace(
-    /\s*<!--\s*SITE_ADS_START\s*-->[\s\S]*?<!--\s*SITE_ADS_END\s*-->/gi,
-    ''
-  );
 }
 
 function getIndexNowKey(env = {}) {
@@ -348,17 +339,11 @@ function parseFirestoreField(field) {
 }
 
 function getFirestoreRestBase(env = {}) {
-  const projectId = String(
-    env.FIREBASE_PROJECT_ID || FIREBASE_PUBLIC_CONFIG.projectId || ''
-  ).trim();
-  const apiKey = String(
-    env.FIREBASE_API_KEY || FIREBASE_PUBLIC_CONFIG.apiKey || ''
-  ).trim();
-  const dbIdRaw = String(
-    env.FIREBASE_DATABASE_ID || FIREBASE_PUBLIC_CONFIG.firestoreDatabaseId || '(default)'
-  ).trim();
+  const projectId = String(env.FIREBASE_PROJECT_ID || '').trim();
+  const apiKey = String(env.FIREBASE_API_KEY || '').trim();
+  const dbIdRaw = String(env.FIREBASE_DATABASE_ID || '(default)').trim();
   const dbId = dbIdRaw || '(default)';
-  if (!projectId || !apiKey) return null;
+  if (!projectId || projectId === 'unlinked' || !apiKey) return null;
   return {
     base: `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
       projectId
@@ -980,12 +965,7 @@ function renderDynamicStoryHtml(shellHtml, post) {
   )}</p><div>${paragraphsHtml}</div></article></main>`;
 
   let html = shellHtml;
-  if (/<div id="root">[\s\S]*?<\/div>(\s*<!--\s*SITE_ADS_START\s*-->)/i.test(html)) {
-    html = html.replace(
-      /<div id="root">[\s\S]*?<\/div>(\s*<!--\s*SITE_ADS_START\s*-->)/i,
-      `<div id="root">${rootContent}</div>$1`
-    );
-  } else if (/<div id="root">[\s\S]*<\/div>\s*<\/body>/i.test(html)) {
+  if (/<div id="root">[\s\S]*<\/div>\s*<\/body>/i.test(html)) {
     html = html.replace(
       /<div id="root">[\s\S]*<\/div>(\s*<\/body>)/i,
       `<div id="root">${rootContent}</div>$1`
@@ -2170,7 +2150,7 @@ export default {
                 headers: adminHeaders,
               });
             }
-            const adminHtml = stripSiteAdsFromHtml(await indexResp.text());
+            const adminHtml = await indexResp.text();
             return new Response(adminHtml, {
               status: 200,
               headers: adminHeaders,

@@ -437,10 +437,11 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
       );
     }
     assert.match(botHtml, /<h1[\s>]/i, `Missing <h1> on ${route}`);
-    assert.ok(botHtml.includes('"idzone": 6113000'), `Missing popunder zone 6113000 on ${route}`);
-    assert.ok(botHtml.includes('"frequency_count": 3'), `Missing triple popunder frequency_count: 3 on ${route}`);
-    assert.ok(botHtml.includes('"trigger_method": 1'), `Missing broad popunder trigger_method: 1 on ${route}`);
-    assert.ok(botHtml.includes('data-zoneid="6113002"'), `Missing ad-provider zone 6113002 on ${route}`);
+    assert.ok(!botHtml.includes('6113000'), `Ad zone 6113000 must be removed on ${route}`);
+    assert.ok(!botHtml.includes('6113002'), `Ad zone 6113002 must be removed on ${route}`);
+    assert.ok(!botHtml.includes('6114984'), `VAST ad zone 6114984 must be removed on ${route}`);
+    assert.ok(!botHtml.includes('a.pemsrv.com'), `Ad host a.pemsrv.com must be removed on ${route}`);
+    assert.ok(!botHtml.includes('a.magsrv.com'), `Ad host a.magsrv.com must be removed on ${route}`);
     assert.doesNotMatch(botHtml, /popunder-swap\.js/i);
     assert.doesNotMatch(botHtml, /Page Not Found — පිටුව හමු නොවීය/);
   }
@@ -470,8 +471,8 @@ test('Compiled Cloudflare Worker (dist/_worker.js) handles redirects, flat HTML 
     'Dynamic SSR story JSON-LD must include live Firestore /settings/seo keywords'
   );
   assert.ok(
-    dynamicHtml.includes('"idzone": 6113000') && dynamicHtml.includes('data-zoneid="6113002"'),
-    'Dynamic SSR story page must include popunder (6113000) and ad-provider (6113002)'
+    !dynamicHtml.includes('6113000') && !dynamicHtml.includes('6113002'),
+    'Dynamic SSR story page must not contain any ad scripts'
   );
 
   // 5. Nonexistent story returns genuine HTTP 404

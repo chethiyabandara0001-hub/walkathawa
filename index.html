@@ -1,47 +1,44 @@
 <!doctype html>
-<html lang="si-LK" class="dark">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests" />
     <meta name="theme-color" content="#0a1124" />
-    <meta name="format-detection" content="telephone=no" />
-    <meta name="6a97888e-site-verification" content="089fadaa5d83b12536442cc36fe86f96" />
-
-    <title>Sinhala Wal Katha – Aluth Wela Katha Daily | Wal Kathawa</title>
+    <title>walkathawa – Sinhala Fiction &amp; Serialized Stories</title>
     <meta
       name="description"
-      content="දිනපතා අලුත් වන සිංහල වල් කතා, වැල කතා සහ කතා මාලා කියවන්න. Read the latest Sinhala Wal Katha &amp; Wela Katha daily on Wal Kathawa."
+      content="Read contemporary Sinhala fiction, short stories, and serialized collections on walkathawa with clean, distraction-free typography."
     />
-
-    <!-- Robots & Adult Rating Meta -->
-    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
-    <meta name="language" content="Sinhala, English" />
-    <meta name="rating" content="adult" />
-    <meta name="RATING" content="RTA-5042-1996-1400-1577-RTA" />
-
+    <link rel="canonical" href="https://walkathawa.com/" />
     <link rel="icon" type="image/png" href="/assets/aistudio/Untitled_Design__1__25d92372.png" />
     <link rel="apple-touch-icon" href="/assets/aistudio/Untitled_Design__1__25d92372.png" />
 
-    <!-- Canonical & Hreflang -->
-    <link rel="canonical" href="https://walkathawa.com/" />
-    <link rel="alternate" hreflang="si-LK" href="https://walkathawa.com/" />
-    <link rel="alternate" hreflang="x-default" href="https://walkathawa.com/" />
-    <link rel="sitemap" type="application/xml" title="Sitemap" href="https://walkathawa.com/sitemap.xml" />
-    <link rel="alternate" type="application/rss+xml" title="Wal Kathawa RSS Feed" href="https://walkathawa.com/rss.xml" />
-
-    <!-- Self-hosted Sinhala Font Preload (Single WOFF2 File) -->
-    <link
-      rel="preload"
-      href="/fonts/noto-sans-sinhala-400.woff2"
-      as="font"
-      type="font/woff2"
-      crossorigin
+    <!-- OpenGraph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://walkathawa.com/" />
+    <meta property="og:site_name" content="walkathawa" />
+    <meta property="og:title" content="walkathawa – Sinhala Fiction &amp; Serialized Stories" />
+    <meta
+      property="og:description"
+      content="Read contemporary Sinhala fiction, short stories, and serialized collections on walkathawa with clean, distraction-free typography."
+    />
+    <meta
+      property="og:image"
+      content="https://walkathawa.com/assets/aistudio/Untitled_Design_62137426.png"
     />
 
-    <!-- Cloudflare R2 CDN & Google Fonts (Noto Sans Sinhala 400/700 + Plus Jakarta Sans 400/600) -->
-    <link rel="preconnect" href="https://pub-e557227ea21e4cb7b835bebec6b03458.r2.dev" crossorigin />
-    <link rel="dns-prefetch" href="https://pub-e557227ea21e4cb7b835bebec6b03458.r2.dev" />
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="walkathawa – Sinhala Fiction &amp; Serialized Stories" />
+    <meta
+      name="twitter:description"
+      content="Read contemporary Sinhala fiction, short stories, and serialized collections on walkathawa with clean, distraction-free typography."
+    />
+    <meta
+      name="twitter:image"
+      content="https://walkathawa.com/assets/aistudio/Untitled_Design_62137426.png"
+    />
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -49,39 +46,15 @@
       rel="stylesheet"
     />
 
-    <!-- Open Graph -->
-    <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://walkathawa.com/" />
-    <meta property="og:site_name" content="Wal Kathawa" />
-    <meta property="og:locale" content="si_LK" />
-    <meta property="og:title" content="Sinhala Wal Katha – Aluth Wela Katha Daily | Wal Kathawa" />
-    <meta
-      property="og:description"
-      content="දිනපතා අලුත් වන සිංහල වල් කතා, වැල කතා සහ කතා මාලා කියවන්න. Read the latest Sinhala Wal Katha &amp; Wela Katha daily on Wal Kathawa."
-    />
-    <meta property="og:image" content="https://walkathawa.com/assets/aistudio/Untitled_Design_62137426.png" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="750" />
-
-    <!-- Twitter Cards -->
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:site" content="@walkathawa" />
-    <meta name="twitter:creator" content="@walkathawa" />
-    <meta name="twitter:title" content="Sinhala Wal Katha – Aluth Wela Katha Daily | Wal Kathawa" />
-    <meta
-      name="twitter:description"
-      content="දිනපතා අලුත් වන සිංහල වල් කතා, වැල කතා සහ කතා මාලා කියවන්න. Read the latest Sinhala Wal Katha &amp; Wela Katha daily on Wal Kathawa."
-    />
-    <meta name="twitter:image" content="https://walkathawa.com/assets/aistudio/Untitled_Design_62137426.png" />
-
-    <!-- Site-wide JSON-LD (One script per entity type: Organization + WebSite) -->
-    <script type="application/ld+json" data-seo-jsonld="true" data-entity-type="Organization">
-      {"@context":"https://schema.org","@type":"Organization","@id":"https://walkathawa.com/#organization","name":"Wal Kathawa","url":"https://walkathawa.com/","logo":{"@type":"ImageObject","url":"https://walkathawa.com/assets/aistudio/Untitled_Design_62137426.png","width":512,"height":512},"sameAs":["https://walkathawa.com/"]}
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": "walkathawa",
+        "url": "https://walkathawa.com/",
+        "description": "Read contemporary Sinhala fiction, short stories, and serialized collections on walkathawa with clean, distraction-free typography."
+      }
     </script>
-    <script type="application/ld+json" data-seo-jsonld="true" data-entity-type="WebSite">
-      {"@context":"https://schema.org","@type":"WebSite","@id":"https://walkathawa.com/#website","name":"Wal Kathawa","alternateName":["Sinhala Wal Katha","Wela Katha","සිංහල වල් කතා","walkathawa.com","www.walkathawa.com"],"url":"https://walkathawa.com/","inLanguage":["si-LK","en"],"publisher":{"@id":"https://walkathawa.com/#organization"},"potentialAction":{"@type":"SearchAction","target":{"@type":"EntryPoint","urlTemplate":"https://walkathawa.com/search?q={search_term_string}"},"query-input":"required name=search_term_string"}}
-    </script>
-    <!-- END Site-wide JSON-LD -->
   </head>
   <body class="bg-[#0a1124] text-slate-100 antialiased selection:bg-blue-500 selection:text-white">
     <div id="root"></div>

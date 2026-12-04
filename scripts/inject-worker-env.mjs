@@ -5,118 +5,14 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const srcWorkerPath = path.resolve(__dirname, '../public/_worker.js');
 const distWorkerPath = path.resolve(__dirname, '../dist/_worker.js');
-const redirectsFilePath = path.resolve(__dirname, '../public/_redirects');
-const legacyRedirectsJsonPath = path.resolve(__dirname, '../src/data/legacyRedirects.json');
-const prerenderedDataPath = path.resolve(__dirname, '../src/data/prerenderedData.json');
 
 async function run() {
   try {
-    let workerCode = await fs.readFile(srcWorkerPath, 'utf8');
-
-    // 1. Parse 301 redirect rules from src/data/legacyRedirects.json or public/_redirects fallback and inject into dist/_worker.js
-    try {
-      const redirects = {};
-      let loadedFromJson = false;
-
-      try {
-        const rawJson = await fs.readFile(legacyRedirectsJsonPath, 'utf8');
-        const parsedMap = JSON.parse(rawJson);
-        if (parsedMap && typeof parsedMap === 'object') {
-          for (const [fromPath, toPath] of Object.entries(parsedMap)) {
-            if (typeof fromPath === 'string' && typeof toPath === 'string') {
-              redirects[fromPath] = toPath;
-              try {
-                redirects[decodeURIComponent(fromPath)] = toPath;
-              } catch {
-                // ignore decode error
-              }
-            }
-          }
-          loadedFromJson = true;
-        }
-      } catch {
-        // fallback to public/_redirects below
-      }
-
-      if (!loadedFromJson) {
-        const rawRedirects = await fs.readFile(redirectsFilePath, 'utf8');
-        for (const line of rawRedirects.split('\n')) {
-          const trimmed = line.trim();
-          if (!trimmed || trimmed.startsWith('#')) continue;
-          const parts = trimmed.split(/\s+/);
-          if (parts.length >= 2) {
-            const fromPath = parts[0];
-            const toPath = parts[1];
-            redirects[fromPath] = toPath;
-            try {
-              redirects[decodeURIComponent(fromPath)] = toPath;
-            } catch {
-              // ignore decode error
-            }
-          }
-        }
-      }
-
-      workerCode = workerCode.replace(
-        'const LEGACY_REDIRECTS = {};',
-        `const LEGACY_REDIRECTS = ${JSON.stringify(redirects)};`
-      );
-    } catch (e) {
-      console.warn('Could not inject legacy redirects into worker:', e.message);
-    }
-
-    // 2. Inject lightweight static archive index for dynamic sitemap merging
-    try {
-      const rawData = await fs.readFile(prerenderedDataPath, 'utf8');
-      const parsed = JSON.parse(rawData);
-      const lightweightIndex = {
-        categories: Array.isArray(parsed.categories) ? parsed.categories : [],
-        collections: Array.isArray(parsed.collections) ? parsed.collections : [],
-        posts: Array.isArray(parsed.posts)
-          ? parsed.posts
-              .filter((p) => p && p.published !== false && p.slug)
-              .map((p) => ({
-                id: String(p.id || ''),
-                slug: String(p.slug || ''),
-                ...(p.canonicalSlug ? { canonicalSlug: String(p.canonicalSlug) } : {}),
-                category: String(p.category || ''),
-                collection: String(p.collection || ''),
-                published: true,
-                createdAt: p.createdAt || '',
-                updatedAt: p.updatedAt || p.createdAt || '',
-              }))
-          : [],
-      };
-      workerCode = workerCode.replace(
-        'const STATIC_ARCHIVE_INDEX = { categories: [], collections: [], posts: [] };',
-        `const STATIC_ARCHIVE_INDEX = ${JSON.stringify(lightweightIndex)};`
-      );
-    } catch (e) {
-      console.warn('Could not inject static archive index into worker:', e.message);
-    }
-
-    // 3. Inject Cloudflare Pages R2 environment variables if present
-    if (process.env.CF_PAGES || process.env.CLOUDFLARE_ACCOUNT_ID || process.env.CI) {
-      const fallbackEnv = {
-        R2_ACCOUNT_ID: (process.env.R2_ACCOUNT_ID || '').trim(),
-        R2_ACCESS_KEY_ID: (process.env.R2_ACCESS_KEY_ID || '').trim(),
-        R2_SECRET_ACCESS_KEY: (process.env.R2_SECRET_ACCESS_KEY || '').trim(),
-        R2_BUCKET_NAME: (process.env.R2_BUCKET_NAME || '').trim(),
-        R2_PUBLIC_URL: (process.env.R2_PUBLIC_URL || '').trim(),
-      };
-
-      workerCode = workerCode.replace(
-        'function getR2Config(env = {}) {',
-        `const BUILD_ENV = ${JSON.stringify(fallbackEnv)};\nfunction getR2Config(rawEnv = {}) {\n  const env = { ...BUILD_ENV, ...rawEnv };`
-      );
-    }
-
+    const workerCode = await fs.readFile(srcWorkerPath, 'utf8');
     await fs.writeFile(distWorkerPath, workerCode, 'utf8');
-    console.log(
-      'Configured dist/_worker.js with 301 redirects and archive index (Firestore unlinked).'
-    );
+    console.log('Copied standalone static worker to dist/_worker.js.');
   } catch (err) {
-    console.warn('Skipping dist/_worker.js post-build step:', err.message);
+    console.warn('Skipping dist/_worker.js copy:', err.message);
   }
 }
 
